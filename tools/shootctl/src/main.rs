@@ -2088,12 +2088,17 @@ fn launch(timeout_s: u64, force: bool) -> i32 {
         let mut seen_game = false;
         // 45 s on a WARM launcher; a COLD Ubisoft launcher chain (UbisoftGameLauncher → upc → UplayWebCore) takes ~2 min
         // before Trackmania.exe exists (2026-09-30 02:35 PT: a 20-s gate gave up, the game came up at 02:37 as an orphan)
-        let mut budget_s = 45u64;
+        let mut budget_s = 90u64;
         while a0.elapsed().as_secs() < budget_s {
             if plugin_up() { up = true; break; }
             // THE HAND-OFF MUST PRODUCE A PROCESS (2026-09-29 18:00 PT): with the Steam client closed, or WSL interop
             // dead, `explorer.exe steam://…` is a silent no-op and the 45 s end in "the plugin is not listening".
-            if !seen_game && a0.elapsed().as_secs() >= 20 {
+            // The "no process" verdict waits 60 s, not 20: after a game EXIT CRASH the Steam
+            // client itself spends 30-45 s before the Ubisoft chain even appears (measured by
+            // hand 2026-10-20 06:10: launcher at +35 s, Trackmania.exe at +50 s); the 20-s
+            // verdict killed that chain on every retry — 19 attempts, two hours of a
+            // load gate held on "the game did not come up".
+            if !seen_game && a0.elapsed().as_secs() >= 60 {
                 match tasklist(&[]) {
                     Ok(s) if s.to_lowercase().contains("trackmania.exe") => {
                         seen_game = true;
@@ -2105,7 +2110,7 @@ fn launch(timeout_s: u64, force: bool) -> i32 {
                     Ok(s) if s.to_lowercase().contains("ubisoftgamelauncher.exe") || s.to_lowercase().contains("upc.exe") => {
                         if budget_s < 240 { println!("[{:.1}s] no Trackmania yet but the Ubisoft launcher chain is up (a cold start) -- waiting up to 240 s", el(&t0)); budget_s = 240; }
                     }
-                    Ok(_) => { eprintln!("[{:.1}s] the steam:// hand-off produced NO Trackmania process and NO launcher in 20 s -- is the Steam client running? (a closed Steam makes the launch a silent no-op)", el(&t0)); return 1; }
+                    Ok(_) => { eprintln!("[{:.1}s] the steam:// hand-off produced NO Trackmania process and NO launcher in 60 s -- is the Steam client running? (a closed Steam makes the launch a silent no-op)", el(&t0)); return 1; }
                     Err(e) => { eprintln!("[{:.1}s] {e}", el(&t0)); return 1; }
                 }
             }
