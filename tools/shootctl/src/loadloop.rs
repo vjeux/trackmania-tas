@@ -150,7 +150,26 @@ fn run_loop(opts: &Opts, t0: Instant) -> Result<Vec<String>, String> {
         staged.push(g);
     }
     let tsv_path = opts.outdir.join(format!("loadloop-{}.tsv", opts.tag));
-    let mut tsv = String::from("iter\tmap\toutcome\tseconds\tcar\tdialog_frame\tdialog_text\tctx\tnote\n");
+    // RESUME (2026-10-20): a table left by an earlier run of this tag keeps its rows and
+    // their iters are skipped — the box's exit crash (BackToMainMenu, Openplanet.dll
+    // +0xc0480) hit every 4–30 loads today; a run that starts over on each one never
+    // finishes 400. The driver's `--resume` relaunches a FAILED chunk; this makes that
+    // relaunch continue where the table ends instead of from #0.
+    let mut done_iters: std::collections::HashSet<usize> = std::collections::HashSet::new();
+    let mut tsv = match std::fs::read_to_string(&tsv_path) {
+        Ok(t) if t.starts_with("iter\t") => {
+            for l in t.lines().skip(1) {
+                if let Some(n) = l.split('\t').next().and_then(|x| x.parse::<usize>().ok()) {
+                    done_iters.insert(n);
+                }
+            }
+            if !done_iters.is_empty() {
+                println!("{} resuming: {} load(s) already in the table, skipped", el(), done_iters.len());
+            }
+            t
+        }
+        _ => String::from("iter\tmap\toutcome\tseconds\tcar\tdialog_frame\tdialog_text\tctx\tnote\n"),
+    };
     std::fs::write(&tsv_path, &tsv).map_err(|e| format!("{}: {e}", tsv_path.display()))?;
     let store = "/mnt/c/Users/vjeux/OpenplanetNext/PluginStorage/GhostShooter";
     let _ = std::fs::create_dir_all(store);
@@ -161,6 +180,9 @@ fn run_loop(opts: &Opts, t0: Instant) -> Result<Vec<String>, String> {
     let mut lines = Vec::new();
     let mut crashes = 0u32;
     for (iter, &mi) in opts.seq.iter().enumerate() {
+        if done_iters.contains(&iter) {
+            continue;
+        }
         let game_map = &staged[mi];
         let short = std::path::Path::new(&opts.maps[mi]).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         if opts.fresh || (opts.fresh_first && iter == 0) {
@@ -177,7 +199,16 @@ fn run_loop(opts: &Opts, t0: Instant) -> Result<Vec<String>, String> {
         // the title API's IsReady is the fact that a load can be asked for.
         // Not ready after the menu round trip → one Escape (a menu popup),
         // then a game restart — never a load into an unknown state.
-        super::to_menu()?;
+        // the exit crash: to_menu relaunches the game itself; if that failed too, one more
+        // launch here before giving up on the chunk (the launch is slow after a crash)
+        if let Err(e) = super::to_menu() {
+            println!("{} #{iter} to_menu: {e} — one more launch", el());
+            std::thread::sleep(Duration::from_secs(5));
+            if super::launch(240, false) != 0 {
+                return Err(format!("the game died on the way to the menu and did not come back ({e})"));
+            }
+            super::to_menu()?;
+        }
         if let Err(e) = super::await_cond("ready", 20) {
             println!("{} #{iter} title not ready after the menu round trip ({e}); tapping ESC", el());
             let f = opts.outdir.join(format!("notready-{}-{iter:02}.png", opts.tag));
