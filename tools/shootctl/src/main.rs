@@ -22,11 +22,13 @@ use std::net::{SocketAddr, TcpStream};
 use std::time::{Duration, Instant};
 
 mod lightmap;
+mod lmcapture;
 mod loadloop;
 mod loadprof;
 mod lock;
 mod perfsum;
 mod playshots;
+mod rdcensus;
 mod render;
 mod shootset;
 
@@ -1274,6 +1276,10 @@ usage:
         "perfsum" => perfsum::run(&args[1..]),
         // the EDITOR's lightmap for a tiny build, re-saved into a new file. lightmap.rs.
         "lightmap" => lightmap::run(&args[1..]),
+        // ONE RenderDoc capture run of the editor's ComputeShadows, end to end, under the lock. lmcapture.rs.
+        "lmcapture" => lmcapture::run(&args[1..]),
+        // the per-frame RenderDoc census of every .rdc of a capture set + the frame table (no lock, no game). rdcensus.rs.
+        "rdcensus" => rdcensus::run(&args[1..]),
         "carlog" => playshots::summarize(&args[1..]),
         // a wheel log (playshots --wheels-ms): per-wheel surface census + acceleration trace
         "wheels" => playshots::summarize_wheels(&args[1..]),
@@ -2024,6 +2030,12 @@ fn launch(timeout_s: u64, force: bool) -> i32 {
         println!("[0.0s] game already up -- not restarting");
         return 0;
     }
+    // THE PROBE MUST BE VALID BEFORE ANYTHING IS KILLED OR LAUNCHED (baker-7, 2026-09-29): with WSL interop dead the kill
+    // below is a no-op, the steam:// launch a silent no-op, and every later "is the game up" read a phantom "no".
+    if let Err(e) = tasklist(&[]) {
+        eprintln!("[{:.1}s] refusing to launch: {e}", el(&t0));
+        return 1;
+    }
 
     if let Err(e) = lock::with(|l| tmdrive::ops::kill_with_launcher(l).map_err(|e| e.to_string())) {
         eprintln!("{e}");
@@ -2035,6 +2047,10 @@ fn launch(timeout_s: u64, force: bool) -> i32 {
         if el(&t0) > 30.0 { eprintln!("Trackmania will not die"); return 1; }
     }
     println!("[{:.1}s] processes gone", el(&t0));
+    // the Openplanet log as it stands BEFORE our launch: only what is appended after this counts for the stage read
+    // (2026-09-29 18:00 PT: an old "Loop entry initialization" from vjeux's own game read as "Running" for a launch that
+    // never happened — the steam:// hand-off had failed silently)
+    let log_len0 = std::fs::metadata(OPENPLANET_LOG).map(|m| m.len()).unwrap_or(0);
 
     // TRY, DIAGNOSE, RETRY. The launch fails intermittently and it is not our
     // fault: Openplanet injects, initialises, and then HANGS on the Nadeo
@@ -2055,14 +2071,44 @@ fn launch(timeout_s: u64, force: bool) -> i32 {
             return 1;
         }
         println!("[{:.1}s] launched via steam (attempt {attempt})", el(&t0));
+        // the box-free gate's marker (2026-10-20): the LAUNCH TIME — a Trackmania born in the
+        // minutes after it is an agent's game, even one that came up late as an orphan after
+        // this function had given up (c3 of ll11: the gate read that orphan as a person for
+        // 30 min). `inputidle status --agent-launch C:/Users/vjeux/agent-launch.txt`.
+        {
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+            let _ = std::fs::write("/mnt/c/Users/vjeux/agent-launch.txt", format!("{now}\n"));
+        }
 
         // Wait for the plugin socket, trying EVERY candidate address each time
         // -- the right one cannot be known before the server exists.
         // connect() blocks, so it paces itself; nothing sleeps.
         let a0 = Instant::now();
         let mut up = false;
-        while a0.elapsed().as_secs() < 45 {
+        let mut seen_game = false;
+        // 45 s on a WARM launcher; a COLD Ubisoft launcher chain (UbisoftGameLauncher → upc → UplayWebCore) takes ~2 min
+        // before Trackmania.exe exists (2026-09-30 02:35 PT: a 20-s gate gave up, the game came up at 02:37 as an orphan)
+        let mut budget_s = 45u64;
+        while a0.elapsed().as_secs() < budget_s {
             if plugin_up() { up = true; break; }
+            // THE HAND-OFF MUST PRODUCE A PROCESS (2026-09-29 18:00 PT): with the Steam client closed, or WSL interop
+            // dead, `explorer.exe steam://…` is a silent no-op and the 45 s end in "the plugin is not listening".
+            if !seen_game && a0.elapsed().as_secs() >= 20 {
+                match tasklist(&[]) {
+                    Ok(s) if s.to_lowercase().contains("trackmania.exe") => {
+                        seen_game = true;
+                        // …and the pid once it exists (`--agent-game`)
+                        if let Some(pid) = s.lines().find(|l| l.to_lowercase().starts_with("trackmania.exe")).and_then(|l| l.split_whitespace().nth(1)).and_then(|p| p.parse::<u32>().ok()) {
+                            let _ = std::fs::write("/mnt/c/Users/vjeux/agent-game.txt", format!("{pid}\n"));
+                        }
+                    }
+                    Ok(s) if s.to_lowercase().contains("ubisoftgamelauncher.exe") || s.to_lowercase().contains("upc.exe") => {
+                        if budget_s < 240 { println!("[{:.1}s] no Trackmania yet but the Ubisoft launcher chain is up (a cold start) -- waiting up to 240 s", el(&t0)); budget_s = 240; }
+                    }
+                    Ok(_) => { eprintln!("[{:.1}s] the steam:// hand-off produced NO Trackmania process and NO launcher in 20 s -- is the Steam client running? (a closed Steam makes the launch a silent no-op)", el(&t0)); return 1; }
+                    Err(e) => { eprintln!("[{:.1}s] {e}", el(&t0)); return 1; }
+                }
+            }
         }
         if up {
             println!("[{:.1}s] plugin up", el(&t0));
@@ -2075,7 +2121,7 @@ fn launch(timeout_s: u64, force: bool) -> i32 {
             };
         }
 
-        match openplanet_stage() {
+        match openplanet_stage(log_len0) {
             OpStage::NotInjected => {
                 eprintln!("[{:.1}s] Openplanet never injected -- its log did not open.", el(&t0));
                 eprintln!("  The launch inherited PreferSystem32=ON and the dinput8 proxy");
@@ -2089,7 +2135,11 @@ fn launch(timeout_s: u64, force: bool) -> i32 {
                     eprintln!("{e}");
                     return 1;
                 }
-                while tm_running() {}
+                let tk = Instant::now();
+                while tm_running() {
+                    if tk.elapsed().as_secs() > 30 { eprintln!("[{:.1}s] the stalled game will not die (or the process probe is invalid) -- giving up", el(&t0)); return 1; }
+                    std::thread::sleep(Duration::from_millis(200));
+                }
             }
             OpStage::Running => {
                 eprintln!("[{:.1}s] Openplanet finished starting but the plugin is not listening.",
@@ -2118,19 +2168,41 @@ enum OpStage {
     Running,
 }
 
-fn openplanet_stage() -> OpStage {
-    let Ok(log) = std::fs::read_to_string("/mnt/c/Users/vjeux/OpenplanetNext/Openplanet.log")
-    else { return OpStage::NotInjected };
+const OPENPLANET_LOG: &str = "/mnt/c/Users/vjeux/OpenplanetNext/Openplanet.log";
+
+/// The stage from what Openplanet wrote AFTER our launch began (`since` = the log's length then; a log that was
+/// re-created shorter is read whole). Reading the whole file mistook an older game's lines for this launch's.
+fn openplanet_stage(since: u64) -> OpStage {
+    let Ok(all) = std::fs::read(OPENPLANET_LOG) else { return OpStage::NotInjected };
+    let tail = if (all.len() as u64) >= since { &all[since as usize..] } else { &all[..] };
+    let log = String::from_utf8_lossy(tail);
     if !log.contains("Openplanet starting on") { return OpStage::NotInjected; }
     if log.contains("Loop entry initialization") { return OpStage::Running; }
     OpStage::StalledAtLogin
 }
 
+/// THE PROCESS PROBE FAILS CLOSED (baker-7, 2026-09-29 18:00 PT). When WSL interop is dead every Windows exe "runs" as
+/// nothing (`Exec format error`, empty stdout) and a `contains("trackmania.exe")` on that emptiness read "no game" — a
+/// hold was started on that phantom while vjeux's own game was up. tasklist.exe must print something (its header, or
+/// the "INFO: No tasks" line under a filter) or the probe is INVALID: a launch gate refuses, `tm_running()` answers
+/// TRUE (assume a game; never kill, never launch). Bare `tasklist.exe` is not used either: the relay shell lost
+/// System32 from PATH after the WSL restarts.
+pub(crate) fn tasklist(args: &[&str]) -> Result<String, String> {
+    let o = std::process::Command::new("/mnt/c/Windows/System32/tasklist.exe").args(args).output()
+        .map_err(|e| format!("tasklist.exe did not run: {e} — WSL interop dead? the process probe is INVALID, not 'no process'"))?;
+    let s = String::from_utf8_lossy(&o.stdout).to_string();
+    if !o.status.success() || s.trim().is_empty() {
+        return Err(format!("tasklist.exe printed nothing (exit {:?}) — WSL interop dead? the process probe is INVALID, not 'no process'", o.status.code()));
+    }
+    Ok(s)
+}
+
+/// Is a Trackmania.exe running? INVALID probe ⇒ true (fail closed: nothing gets launched or killed on a blind read).
 fn tm_running() -> bool {
-    std::process::Command::new("/mnt/c/Windows/System32/tasklist.exe")
-        .output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).to_lowercase().contains("trackmania.exe"))
-        .unwrap_or(false)
+    match tasklist(&[]) {
+        Ok(s) => s.to_lowercase().contains("trackmania.exe"),
+        Err(e) => { eprintln!("process probe INVALID — assuming a game IS running: {e}"); true }
+    }
 }
 
 /// SYNTHETIC INPUT IS GONE FROM THIS PIPELINE. Nothing here clicks or types.
