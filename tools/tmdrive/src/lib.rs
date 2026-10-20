@@ -535,6 +535,10 @@ impl GameLock {
         self.host
             .read_cmd(&format!("printf '%s' '{pid}' > '{}'", lock_file("game_pid")))
             .map_err(Error::Lock)?;
+        // the box-free gate's marker (2026-10-20): a game an AGENT launched is never a
+        // person's doing — inputidle's fresh-app rule exempts this pid
+        // (`inputidle status --agent-game C:/Users/vjeux/agent-game.txt`)
+        let _ = self.host.read_cmd(&format!("printf '%s\\n' '{pid}' > /mnt/c/Users/vjeux/agent-game.txt"));
         Ok(())
     }
 
