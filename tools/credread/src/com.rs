@@ -51,6 +51,14 @@ impl ComErr {
 }
 
 pub fn decrypt_app_bound(payload: &[u8]) -> Result<Vec<u8>, String> {
+    // Local State stores this blob as `APPB` + raw DPAPI blob. The elevation
+    // service's DecryptData feeds its input straight to CryptUnprotectData,
+    // which reads the first 4 bytes as the DPAPI version — so the tagged
+    // blob fails there with kErrorCouldNotDecryptWithSystemContext /
+    // ERROR_INVALID_DATA (0xd). Strip the tag here so callers can pass the
+    // blob exactly as stored (verified Oct 23 2026 on Chrome 155: the
+    // tagged blob fails, the stripped blob decrypts).
+    let payload = crate::util::strip_prefix(payload, b"APPB");
     if payload.is_empty() {
         return Err("empty app-bound payload".to_string());
     }

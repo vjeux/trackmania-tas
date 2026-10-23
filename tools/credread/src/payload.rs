@@ -13,6 +13,7 @@ mod shim;
 mod ffi;
 mod com;
 mod typelib;
+mod util;
 
 use crate::ffi::*;
 use core::ptr::null_mut;
