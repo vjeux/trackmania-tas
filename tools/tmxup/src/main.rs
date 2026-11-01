@@ -14,7 +14,7 @@
 //!   tmxup listed --id MAPID                        switch an uploaded map from unlisted to listed
 //!   tmxup mappack --name N --ids-file F [--type 0] [--description-file F] [--tags ID,…] [--dry-run]
 //!   tmxup batch --playlist P.json --sheet S.csv --maps-dir DIR --alteration Tiny --done D.tsv
-//!               [--surface-tag ID] [--difficulty N] [--limit N] [--unlisted] [--dry-run]
+//!               [--surface-tag ID] [--difficulty N] [--limit N] [--unlisted] [--dry-run] [--not-agent-built]
 //!
 //! Every command talks to Chrome's DevTools port on the loopback (`--port`, default
 //! 9222): Chrome binds it to 127.0.0.1, so this runs ON Windows (built for
@@ -427,10 +427,13 @@ fn tags_for(sheet_row: Option<&[String]>, surface: Option<u32>) -> Vec<u32> {
     out
 }
 
-fn description(alteration: &str, num: &str, orig_link: &str, hunter: &str) -> String {
+fn description(alteration: &str, num: &str, orig_link: &str, hunter: &str, agent_built: bool) -> String {
     let orig = if orig_link.is_empty() { format!("U10S_{num}") } else { format!("[url={orig_link}]U10S_{num}[/url]") };
+    // `agent_built` false (`--not-agent-built`): a map the community altered by hand (the
+    // Altered club's part 1/2 sets of 2026-10-31) — no AI-agent line, nothing else differs
+    let head = if agent_built { "This map was created using vjeux's AI agent (automated alteration tool).\n\n" } else { "" };
     format!(
-        "This map was created using vjeux's AI agent (automated alteration tool).\n\n{alteration} alteration of U10S_{num} from the Under 10 Seconds maps by Everios96. Original map: {orig}\n\nAuthor times hunted by the Everios96 Community; the AT on this map was set by: {hunter}\n\nAll released maps are playable in the Altered U10S club. Discord for the club: https://discord.gg/zNbJN5sH5D"
+        "{head}{alteration} alteration of U10S_{num} from the Under 10 Seconds maps by Everios96. Original map: {orig}\n\nAuthor times hunted by the Everios96 Community; the AT on this map was set by: {hunter}\n\nAll released maps are playable in the Altered U10S club. Discord for the club: https://discord.gg/zNbJN5sH5D"
     )
 }
 
@@ -586,6 +589,7 @@ fn run(args: &[String]) -> Result<(), String> {
             let playlist = flag(args, "--playlist").ok_or("batch needs --playlist playlist.json")?;
             let sheet = flag(args, "--sheet").ok_or("batch needs --sheet u10s-tags.csv")?;
             let maps_dir = flag(args, "--maps-dir").ok_or("batch needs --maps-dir DIR")?;
+            let agent_built = !args.iter().any(|a| a == "--not-agent-built");
             let alteration = flag(args, "--alteration").ok_or("batch needs --alteration Tiny|Dirt|…")?;
             let surface: Option<u32> = flag(args, "--surface-tag").and_then(|t| t.parse().ok());
             let done_path = flag(args, "--done").ok_or("batch needs --done DONE.tsv")?;
@@ -627,7 +631,7 @@ fn run(args: &[String]) -> Result<(), String> {
                     difficulty: difficulty.clone(),
                     routes: "0".into(),
                     tags: tags.clone(),
-                    comments: description(&alteration, &num, &link, &hunter),
+                    comments: description(&alteration, &num, &link, &hunter, agent_built),
                     unlisted,
                 };
                 println!("[{}] {name} tags {} hunter {hunter}", n + 1, tags.join(","));
