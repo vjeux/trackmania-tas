@@ -2124,7 +2124,26 @@ fn launch(timeout_s: u64, force: bool) -> i32 {
             // ManiaTitleControlScriptAPI returns without error and loads
             // nothing -- the failure that reads as "the map did not open".
             return match await_cond("ready", 60) {
-                Ok(_) => { println!("[{:.1}s] title ready", el(&t0)); 0 }
+                Ok(_) => {
+                    println!("[{:.1}s] title ready", el(&t0));
+                    // THE EVENT SPLASH. Since 2026-10-30 the menu greets every fresh launch
+                    // with a manialink popup ("KACKY RELOADED 7 … CLOSE / GO NOW"). It is
+                    // no dialog (ctx reads dialog:null, /dismiss sees nothing) but it sits
+                    // over everything that follows: the editor opened under it and every
+                    // camera probe answered editor:null, 8 frames of the menu + the ad
+                    // (Tarmac 127 shots, 2026-11-01 02:34). ESC closes it; a tap with no
+                    // popup up does nothing at the main menu. SHOOTCTL_NO_SPLASH_ESC=1 skips.
+                    if std::env::var("SHOOTCTL_NO_SPLASH_ESC").map(|v| v != "1").unwrap_or(true) {
+                        std::thread::sleep(Duration::from_secs(5));
+                        match playshots::tap_key("ESC", 60) {
+                            Ok(_) => println!("[{:.1}s] menu splash: ESC tapped", el(&t0)),
+                            Err(e) => eprintln!("[{:.1}s] menu splash: ESC not tapped: {e}", el(&t0)),
+                        }
+                        std::thread::sleep(Duration::from_millis(800));
+                        let _ = await_cond("ready", 30);
+                    }
+                    0
+                }
                 Err(e) => { eprintln!("{e}"); 1 }
             };
         }
