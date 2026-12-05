@@ -526,9 +526,23 @@ pub fn cmd(args: &[String]) -> Result<(), String> {
         }
         let libx = out.join("libx");
         let _ = std::fs::remove_dir_all(&libx);
-        let unzip = Command::new("unzip").arg("-q").arg(out.join("lib.zip")).arg("-d").arg(&libx).output().map_err(|e| format!("unzip: {e}"))?;
-        if !unzip.status.success() {
-            eprintln!("  unzip failed: {}", String::from_utf8_lossy(&unzip.stderr).trim());
+        // the library unzipped in Rust (2026-12-04: the WhiteStick box's `unzip` is busybox, whose -d
+        // refuses a directory that does not exist yet — every box build failed on it)
+        let unzipped = std::fs::read(out.join("lib.zip")).map_err(|e| format!("lib.zip: {e}")).and_then(|z| mapgeom::embedded::unzip(&z)).and_then(|files| {
+            for (name, bytes) in &files {
+                if name.ends_with('/') || name.split(['/', '\\']).any(|c| c == "..") {
+                    continue;
+                }
+                let p = libx.join(name.replace('\\', "/"));
+                if let Some(d) = p.parent() {
+                    std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
+                }
+                std::fs::write(&p, bytes).map_err(|e| format!("{}: {e}", p.display()))?;
+            }
+            Ok(())
+        });
+        if let Err(e) = unzipped {
+            eprintln!("  unzip failed: {e}");
             failed += 1;
             continue;
         }
