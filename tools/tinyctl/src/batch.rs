@@ -156,7 +156,11 @@ fn upload_one(t: &mut Tokens, map: &Path, name: &str, outdir: &Path) -> Result<(
         Some(id) => format!("{CORE}/maps/{id}"),
         None => format!("{CORE}/maps/"),
     };
-    let (up, code) = curl(&["-H", &auth_core, "-F", &format!("nadeoservices-core-parameters={params};type=application/json"), "-F", &format!("data=@{path};type=application/octet-stream;filename={}.Map.Gbx", name.replace('/', "-")), &route])?;
+    // the multipart filename DOUBLE-QUOTED: curl's -F parser ends an unquoted value at a `,` or `;` and
+    // reads what follows a comma as ANOTHER file to attach — "Tiny Paysafe, Play Risky" failed with curl
+    // exit 26 (read error) on all three variants (2026-12-04)
+    let fname = format!("{}.Map.Gbx", name.replace('/', "-")).replace('\\', "\\\\").replace('"', "\\\"");
+    let (up, code) = curl(&["-H", &auth_core, "-F", &format!("nadeoservices-core-parameters={params};type=application/json"), "-F", &format!("data=@{path};type=application/octet-stream;filename=\"{fname}\""), &route])?;
     if !code.starts_with('2') {
         return Err(format!("upload {}: HTTP {code} {}", if existing.is_some() { "(update)" } else { "(create)" }, &up[..up.len().min(400)]));
     }

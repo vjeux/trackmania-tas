@@ -248,7 +248,7 @@ fn publish_here(o: &PublishOpts, core: &str, live: &str) -> Result<Vec<String>, 
         "-F",
         &format!("nadeoservices-core-parameters={params};type=application/json"),
         "-F",
-        &format!("data=@{map};type=application/octet-stream;filename={}.Map.Gbx", o.name),
+        &format!("data=@{map};type=application/octet-stream;filename=\"{}.Map.Gbx\"", o.name.replace('\\', "\\\\").replace('"', "\\\"")),
         &route,
     ])?;
     if !code.starts_with('2') {

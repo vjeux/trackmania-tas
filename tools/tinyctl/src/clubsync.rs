@@ -1167,6 +1167,11 @@ fn publish_all(ctx: &Ctx, srcs: &[Src], camps: &[String], jobs: &mut [Job]) -> R
         for &i in &idx {
             let lit = jobs[i].lit.display().to_string();
             match res.iter().find(|r| r.get("path") == Some(&lit)) {
+                Some(r) if r.get("verdict").map(|v| v.starts_with("FAILED")).unwrap_or(true) => {
+                    jobs[i].publish = format!("upload {}", r.get("verdict").cloned().unwrap_or_else(|| "FAILED (no verdict)".into()));
+                    let why = jobs[i].publish.clone();
+                    fail(&mut jobs[i], why);
+                }
                 Some(r) => {
                     jobs[i].publish = format!("{} ({})", r.get("verdict").cloned().unwrap_or_default(), r.get("how").cloned().unwrap_or_default());
                     jobs[i].map_id = r.get("mapId").cloned().unwrap_or_default();
