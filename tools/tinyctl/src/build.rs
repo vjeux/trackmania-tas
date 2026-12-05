@@ -27,22 +27,45 @@ const STADIUM_PAK: &str = "/tmp/current-Stadium.pak:B773D73047A4104857722366D78D
 const TERRAIN_KEY: &str = "660C4C156B80337E296A1034B0AA05B8";
 
 /// The `--pak F:KEY` arguments for a collection.
+///
+/// `TINY_PAK_DIR=DIR` (2026-12-04, the Altered BIG Cup sync that builds ON THE BOX): the packs are
+/// read from DIR — `DIR/Stadium.pak` (or `DIR/current-Stadium.pak`), `DIR/BlueBay.pak`, … — instead
+/// of the devservers' fixed `/tmp/current-Stadium.pak` + `/tmp/<Collection>.pak`. A pack missing
+/// from DIR is an error naming it (never a silent fallback to /tmp).
 pub fn paks_for(collection: u32) -> Result<Vec<String>, String> {
     let terrain = match collection {
         0x1a => None,
-        0x1c => Some("/tmp/BlueBay.pak"),
-        0x10 => Some("/tmp/RedIsland.pak"),
-        0x1d => Some("/tmp/WhiteShore.pak"),
-        0xf => Some("/tmp/GreenCoast.pak"),
+        0x1c => Some("BlueBay"),
+        0x10 => Some("RedIsland"),
+        0x1d => Some("WhiteShore"),
+        0xf => Some("GreenCoast"),
         other => return Err(format!("collection {other:#x}: no pack table entry")),
     };
+    let dir = std::env::var("TINY_PAK_DIR").ok().filter(|d| !d.trim().is_empty());
     let mut v = Vec::new();
     if let Some(t) = terrain {
+        let path = match &dir {
+            Some(d) => {
+                let p = Path::new(d).join(format!("{t}.pak"));
+                if !p.is_file() {
+                    return Err(format!("TINY_PAK_DIR={d}: no {t}.pak there"));
+                }
+                p.display().to_string()
+            }
+            None => format!("/tmp/{t}.pak"),
+        };
         v.push("--pak".to_string());
-        v.push(format!("{t}:{TERRAIN_KEY}"));
+        v.push(format!("{path}:{TERRAIN_KEY}"));
     }
     v.push("--pak".to_string());
-    v.push(STADIUM_PAK.to_string());
+    match &dir {
+        Some(d) => {
+            let p = [Path::new(d).join("Stadium.pak"), Path::new(d).join("current-Stadium.pak")].into_iter().find(|p| p.is_file()).ok_or_else(|| format!("TINY_PAK_DIR={d}: no Stadium.pak (or current-Stadium.pak) there"))?;
+            let key = STADIUM_PAK.rsplit_once(':').map(|(_, k)| k).unwrap_or_default();
+            v.push(format!("{}:{key}", p.display()));
+        }
+        None => v.push(STADIUM_PAK.to_string()),
+    }
     Ok(v)
 }
 
@@ -483,6 +506,10 @@ pub fn cmd(args: &[String]) -> Result<(), String> {
             let staged = out.join(format!("{out_prefix}-{nn}-{label}.times.Map.Gbx"));
             let mut st = Command::new(&tmmaps);
             st.arg("settimes").arg(&tiny_out).arg("--out").arg(&staged).arg("--scale").arg(&k);
+            // --times-ceil-secs: every scaled time rounded UP to whole seconds (the tiny ×0.75 rule)
+            if tmmaps::cli::has(args, "--times-ceil-secs") {
+                st.arg("--ceil-secs");
+            }
             match run(&mut st, &out.join("settimes.log")) {
                 Ok(text) => {
                     for l in text.lines().filter(|l| l.contains("times author")) {

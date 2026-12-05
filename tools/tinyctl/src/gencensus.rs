@@ -26,7 +26,11 @@ fn nn_of_source(name: &str) -> Option<String> {
 }
 
 fn nn_of_built(name: &str) -> Option<String> {
-    // Fall-09-Tiny.Map.Gbx → 09
+    // Fall-09-Tiny.Map.Gbx → 09; the work files beside a lit file (`X.checkcopy.Map.Gbx`,
+    // `X.bakecopy.Map.Gbx`, `X.resaved.Map.Gbx`, …) are not built maps: a dot in the stem skips them
+    if name.trim_end_matches(".Map.Gbx").contains('.') {
+        return None;
+    }
     let mut it = name.split('-');
     it.next()?;
     let nn = it.next()?;
@@ -92,11 +96,24 @@ fn verdict(m: &tmmaps::map::MapFile, z: &Zones, uncovered: usize, envir: &str) -
 pub fn cmd(args: &[String]) -> Result<(), String> {
     let f = |k: &str| tmmaps::cli::flag(args, k).map(String::from);
     let src_dir = PathBuf::from(f("--sources").ok_or("genealogy-census needs --sources DIR")?);
-    let built: Vec<(String, PathBuf)> = [("tiny", f("--tiny")), ("x2", f("--x2"))].into_iter().filter_map(|(l, d)| d.map(|d| (l.to_string(), PathBuf::from(d)))).collect();
-    if built.is_empty() {
-        return Err("genealogy-census wants --tiny DIR and/or --x2 DIR".into());
+    let mut built: Vec<(String, PathBuf)> = [("tiny", f("--tiny")), ("x2", f("--x2")), ("x4", f("--x4"))].into_iter().filter_map(|(l, d)| d.map(|d| (l.to_string(), PathBuf::from(d)))).collect();
+    // --built LABEL:DIR (repeatable; the label's scale: `tiny` 0.5, `xK` K): any other built directory
+    // (the Altered BIG Cup sync's lit/x4, 2026-12-04)
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] == "--built" {
+            if let Some((l, d)) = args.get(i + 1).and_then(|v| v.split_once(':')) {
+                built.push((l.to_string(), PathBuf::from(d)));
+            }
+            i += 2;
+        } else {
+            i += 1;
+        }
     }
-    let scale_of = |label: &str| -> f32 { if label == "x2" { 2.0 } else { 0.5 } };
+    if built.is_empty() {
+        return Err("genealogy-census wants --tiny DIR, --x2 DIR, --x4 DIR and/or --built LABEL:DIR".into());
+    }
+    let scale_of = |label: &str| -> f32 { label.strip_prefix('x').and_then(|k| k.parse::<f32>().ok()).unwrap_or(0.5) };
     let sources = maps_by_nn(&src_dir, nn_of_source)?;
     let mut rows: Vec<String> = Vec::new();
     rows.push("nn\tscale\tenvir\tsrc_records\tsrc_first\tsrc_top\tsrc_water\tbuilt_records\tbuilt_zones\tuncovered\tsea_cells\tbytes\tverdict\tfile".to_string());

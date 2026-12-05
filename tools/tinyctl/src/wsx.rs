@@ -21,14 +21,77 @@ pub struct Wsx {
 
 impl Wsx {
     pub fn new(args: &[String]) -> Wsx {
-        let bin = tmmaps::cli::flag(args, "--wsx").map(String::from).unwrap_or_else(|| {
+        let bin = tmmaps::cli::flag(args, "--wsx").map(String::from).or_else(|| std::env::var("TINYCTL_WSX").ok().filter(|v| !v.trim().is_empty())).unwrap_or_else(|| {
             let home = std::env::var("HOME").unwrap_or_else(|_| "/home/vjeux".into());
             format!("{home}/bin/wsx")
         });
         Wsx { bin, verbose: tmmaps::cli::has(args, "-v") }
     }
 
+    /// `--wsx local` (or `TINYCTL_WSX=local`): this process already runs ON the render box — `sh`
+    /// is a local `/bin/sh -c`, `push`/`pull` are copies, `cat` a read. The box-resident sync
+    /// (`tinyctl club-sync`, 2026-12-04) drives the devserver halves (`lightmap-run`, …) this way.
+    pub fn is_local(&self) -> bool {
+        self.bin == "local"
+    }
+
+    fn run_local(&self, args: &[&str], timeout: Duration) -> Result<String, String> {
+        match args.first().copied() {
+            Some("sh") => {
+                let cmd = args.get(1).copied().unwrap_or("");
+                if self.verbose {
+                    eprintln!("+ local sh {cmd}");
+                }
+                let mut child = Command::new("/bin/sh").arg("-c").arg(cmd).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().map_err(|e| format!("/bin/sh: {e}"))?;
+                let mut so = child.stdout.take().unwrap();
+                let mut se = child.stderr.take().unwrap();
+                let ho = std::thread::spawn(move || {
+                    let mut v = Vec::new();
+                    let _ = std::io::Read::read_to_end(&mut so, &mut v);
+                    v
+                });
+                let he = std::thread::spawn(move || {
+                    let mut v = Vec::new();
+                    let _ = std::io::Read::read_to_end(&mut se, &mut v);
+                    v
+                });
+                let t0 = Instant::now();
+                let status = loop {
+                    if let Some(s) = child.try_wait().map_err(|e| e.to_string())? {
+                        break s;
+                    }
+                    if t0.elapsed() > timeout {
+                        let _ = child.kill();
+                        return Err(format!("local sh timed out after {}s", timeout.as_secs()));
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                };
+                let out = String::from_utf8_lossy(&ho.join().unwrap_or_default()).into_owned();
+                let err = String::from_utf8_lossy(&he.join().unwrap_or_default()).into_owned();
+                if !status.success() {
+                    return Err(format!("local sh failed ({status}): {}{}", out.trim(), err.trim()));
+                }
+                Ok(out)
+            }
+            Some("push") | Some("pull") => {
+                let (from, to) = (args.get(1).copied().unwrap_or(""), args.get(2).copied().unwrap_or(""));
+                if let Some(p) = Path::new(to).parent() {
+                    std::fs::create_dir_all(p).map_err(|e| format!("{}: {e}", p.display()))?;
+                }
+                // copy to a temp name and rename: a reader never sees half a file
+                let tmp = format!("{to}.part{}", std::process::id());
+                std::fs::copy(from, &tmp).map_err(|e| format!("{from} -> {tmp}: {e}"))?;
+                std::fs::rename(&tmp, to).map_err(|e| format!("{tmp} -> {to}: {e}"))?;
+                Ok(String::new())
+            }
+            other => Err(format!("local bridge: unknown verb {other:?}")),
+        }
+    }
+
     fn run(&self, args: &[&str], timeout: Duration) -> Result<String, String> {
+        if self.is_local() {
+            return self.run_local(args, timeout);
+        }
         if self.verbose {
             eprintln!("+ wsx {}", args.join(" "));
         }
@@ -129,6 +192,8 @@ impl Wsx {
     pub fn wait_done(&self, done: &str, log: &str, timeout: Duration, what: &str) -> Result<String, String> {
         let t0 = Instant::now();
         let mut last_note = Instant::now();
+        // a local wait reads the files directly every 5 s (no bridge to spare)
+        let pause = if self.is_local() { Duration::from_secs(5) } else { Duration::from_secs(30) };
         loop {
             let probe = format!("if [ -f '{done}' ]; then printf 'DONE:'; tr '\\n' ' ' < '{done}'; fi; printf '\\nLOG:'; tail -n 1 '{log}' 2>/dev/null");
             let out = self.run(&["sh", &probe], Duration::from_secs(60)).unwrap_or_default();
@@ -158,7 +223,7 @@ impl Wsx {
                 last_note = Instant::now();
                 eprintln!("  [{:>4.0}s] {what}: {log_line}", t0.elapsed().as_secs_f64());
             }
-            std::thread::sleep(Duration::from_secs(30));
+            std::thread::sleep(pause);
         }
     }
 }

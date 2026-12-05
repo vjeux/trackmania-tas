@@ -805,13 +805,17 @@ pub fn settimes(args: &[String]) {
     let old = |s: &str| -> u32 { s.parse::<i64>().unwrap_or_else(|_| panic!("header time `{s}` is not a number")) as u32 };
     let (old_b, old_s, old_g, old_a) = (old(&hdr.bronze), old(&hdr.silver), old(&hdr.gold), old(&hdr.authortime));
     let ceil_s = |ms: f64| ((ms / 1000.0).ceil() * 1000.0) as u32;
+    // `--ceil-secs` (with --scale): every scaled time, the AUTHOR time included, rounded UP to whole
+    // seconds — the Tiny Fall 2026 rule the Altered BIG Cup tinies follow (×0.75 of the source,
+    // whole seconds up: AT 56.484 → 43.000, bronze 85 → 64, 2026-12-04)
+    let ceil_all = args.iter().any(|a| a == "--ceil-secs");
     let (bronze, silver, gold, author) = if let Some(k) = f("--scale") {
         // whole (2, 3, 4: the giant campaigns) or fractional (0.5: the tiny
         // campaign, 2026-10-01) — `secs::scale_time_ms` keeps whole-second
         // medals whole seconds
         let k: f64 = k.parse().expect("--scale wants a number (2, 3, 0.5 …)");
         assert!(k > 0.0 && k.is_finite(), "--scale wants a positive number");
-        let sc = |v: u32| tmmaps::secs::scale_time_ms(v, k);
+        let sc = |v: u32| if ceil_all { tmmaps::secs::scale_time_ms_ceil_secs(v, k) } else { tmmaps::secs::scale_time_ms(v, k) };
         (sc(old_b), sc(old_s), sc(old_g), sc(old_a))
     } else {
         let author: u32 = f("--author").expect("settimes needs --author MS or --scale K").parse().expect("--author wants milliseconds");

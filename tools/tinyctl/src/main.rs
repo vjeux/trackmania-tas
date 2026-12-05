@@ -23,6 +23,7 @@ mod camcheck;
 mod build;
 mod bakecopy;
 mod bakerun;
+mod clubsync;
 mod tracker;
 mod gencensus;
 mod lmbake;
@@ -225,6 +226,7 @@ fn main() {
         "token-mint" => nadeo::token_mint(rest),
         "box-gate" => boxgate::cmd(rest),
         "bake-run" => bakerun::bake_run(rest),
+        "club-sync" => clubsync::cmd(rest),
         "lightmap-run" => bakerun::lightmap_run(rest),
         // tinyctl lightmap-regraft --bake-copy COPY --resaved RESAVED --shipped SHIPPED --out OUT: the editor's
         // re-save of a bake copy grafted onto (a rebuilt twin of) the shipped file — the item-list rule,

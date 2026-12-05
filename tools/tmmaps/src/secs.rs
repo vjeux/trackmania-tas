@@ -95,6 +95,16 @@ pub fn scale_time_ms(old_ms: u32, k: f64) -> u32 {
     exact.round() as u32
 }
 
+/// `old_ms × k` rounded UP to whole seconds, whatever the input (`tmmaps settimes --scale K
+/// --ceil-secs`): the Tiny Fall 2026 rule, ×0.75 of the source with every time — the author time
+/// too — a whole number of seconds (56484 × 0.75 = 42363 → 43000). The product is taken to the
+/// millisecond first so a float error a hair above a whole second does not add one (60000 × 0.75
+/// = 45000 exactly → 45000, never 46000).
+pub fn scale_time_ms_ceil_secs(old_ms: u32, k: f64) -> u32 {
+    let ms = (old_ms as f64 * k).round() as u64;
+    (ms.div_ceil(1000) * 1000) as u32
+}
+
 #[cfg(test)]
 mod scale_time_tests {
     use super::*;
@@ -113,5 +123,16 @@ mod scale_time_tests {
         assert_eq!(scale_time_ms(46000, 0.5), 23000);
         assert_eq!(scale_time_ms(47000, 0.5), 24000); // 23.5 s → 24 s, never a fractional medal
         assert_eq!(scale_time_ms(0, 0.5), 0);
+    }
+
+    #[test]
+    fn ceil_secs_rounds_every_time_up_to_whole_seconds() {
+        // BTC 2026 - 01 "Paysafe, Play Risky": AT 56.484, gold 60, silver 68, bronze 85
+        assert_eq!(scale_time_ms_ceil_secs(56484, 0.75), 43000); // 42.363 → 43
+        assert_eq!(scale_time_ms_ceil_secs(60000, 0.75), 45000); // exactly 45 stays 45
+        assert_eq!(scale_time_ms_ceil_secs(68000, 0.75), 51000);
+        assert_eq!(scale_time_ms_ceil_secs(85000, 0.75), 64000); // 63.75 → 64
+        assert_eq!(scale_time_ms_ceil_secs(54029, 0.75), 41000); // 40.52175 → 41
+        assert_eq!(scale_time_ms_ceil_secs(0, 0.75), 0);
     }
 }

@@ -119,6 +119,10 @@ pub fn cmd(args: &[String]) -> Result<(), String> {
         if tmmaps::cli::has(args, "--keep-zone-block") {
             bargs.push("--keep-zone-block".into());
         }
+        // --times-ceil-secs: the scaled times rounded UP to whole seconds (the tiny ×0.75 rule)
+        if tmmaps::cli::has(args, "--times-ceil-secs") {
+            bargs.push("--times-ceil-secs".into());
+        }
         // --alias-part P: item file names unique per (part, map) — the game caches an
         // embedded model by FILE NAME for the whole session, and a player of the
         // whole-club campaign plays many maps in one session (2026-09-13). Base
@@ -129,6 +133,15 @@ pub fn cmd(args: &[String]) -> Result<(), String> {
             bargs.push(format!("TINY_ALIAS_BASE={}", (part * 100 + map_no) * 1000));
             bargs.push("--env".into());
             bargs.push(format!("TINY_PICTURE_SUFFIX=_p{part:02}{map_no:02}"));
+        }
+        // --alias-base B: item names from B + NN·10 000 (one range per variant and map; `bake-copies
+        // --alias-base B` gives the bake copy the same names — the Altered BIG Cup club, 2026-12-04)
+        if let Some(base) = f("--alias-base").and_then(|p| p.parse::<usize>().ok()) {
+            let map_no: usize = nn.parse().unwrap_or(0);
+            bargs.push("--env".into());
+            bargs.push(format!("TINY_ALIAS_BASE={}", base + map_no * 10_000));
+            bargs.push("--env".into());
+            bargs.push(format!("TINY_PICTURE_SUFFIX=_b{}{map_no:02}", base / 1_000_000));
         }
         let build_dir = PathBuf::from(&out_root).join(format!("tiny{nn}")).join(&tag);
         let scale = crate::build::scale_of(args);
@@ -274,7 +287,8 @@ pub fn cmd(args: &[String]) -> Result<(), String> {
         // the source's times must survive the conversion untouched — or come out
         // exactly K x the source's under --times-scale K (the giant campaigns)
         let tk: f64 = f("--times-scale").and_then(|k| k.parse().ok()).unwrap_or(1.0);
-        let want = |s: &str| s.parse::<u32>().map(|v| tmmaps::secs::scale_time_ms(v, tk).to_string()).unwrap_or_else(|_| s.to_string());
+        let ceil_secs = tmmaps::cli::has(args, "--times-ceil-secs") && f("--times-scale").is_some();
+        let want = |s: &str| s.parse::<u32>().map(|v| if ceil_secs { tmmaps::secs::scale_time_ms_ceil_secs(v, tk) } else { tmmaps::secs::scale_time_ms(v, tk) }.to_string()).unwrap_or_else(|_| s.to_string());
         if thdr.authortime != want(&hdr.authortime) || thdr.gold != want(&hdr.gold) || thdr.silver != want(&hdr.silver) || thdr.bronze != want(&hdr.bronze) {
             note.push_str(&format!("TIMES CHANGED ({} {} {} {} -> {} {} {} {}); ", hdr.authortime, hdr.gold, hdr.silver, hdr.bronze, thdr.authortime, thdr.gold, thdr.silver, thdr.bronze));
         }

@@ -42,7 +42,7 @@ fn curl(args: &[&str]) -> Result<(String, String), String> {
     Ok((body, code))
 }
 
-fn get_json(auth: &str, url: &str) -> Result<Value, String> {
+pub(crate) fn get_json(auth: &str, url: &str) -> Result<Value, String> {
     let (body, code) = curl(&["-H", auth, url])?;
     if code != "200" {
         return Err(format!("GET {url}: HTTP {code} {}", &body[..body.len().min(300)]));
@@ -503,7 +503,7 @@ fn fetch_playlist(auth_core: &str, wanted: &[&(u64, String)], recs: &[Value], fe
 /// The two token files of `dir` (the plugin's `token-<aud>.txt` names) as
 /// (core, live) Authorization header values — whatever their age; the caller
 /// chose the directory. A missing or short file is an error naming it.
-fn tokens_from_dir(dir: &Path) -> Result<(String, String), String> {
+pub(crate) fn tokens_from_dir(dir: &Path) -> Result<(String, String), String> {
     let read = |aud: &str| -> Result<String, String> {
         let p = dir.join(format!("token-{aud}.txt"));
         let t = std::fs::read_to_string(&p).map_err(|e| format!("{}: {e}", p.display()))?.trim().to_string();
@@ -535,7 +535,7 @@ fn utc(v: &Value, k: &str) -> String {
 }
 
 /// The core records of a list of uids, in chunks of 50 (the route's cap).
-fn core_records(auth_core: &str, uids: &[String]) -> Result<Vec<Value>, String> {
+pub(crate) fn core_records(auth_core: &str, uids: &[String]) -> Result<Vec<Value>, String> {
     let mut out = Vec::new();
     for chunk in uids.chunks(50) {
         let url = format!("{CORE}/maps/?mapUidList={}", chunk.join(","));

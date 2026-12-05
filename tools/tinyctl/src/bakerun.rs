@@ -709,37 +709,82 @@ pub fn lightmap_run(args: &[String]) -> Result<(), String> {
         let r_report = format!("{STAGE}/{tag}.report.tsv");
         let r_done = format!("{STAGE}/{tag}.done");
         let r_log = format!("{STAGE}/{tag}.log");
-        let cmd = format!(
-            "rm -f '{r_done}'; nohup setsid {box_tmdrive} run --purpose '{purpose}' -- {box_tinyctl} bake-run --maps '{}' --quality {quality} --max-maps {group} --stage-plugin '{stage_plugin}' --report '{r_report}' --done '{r_done}'{}{} > '{r_log}' 2>&1 < /dev/null &",
-            remote_maps.join(","),
-            if startcheck { " --startcheck" } else { "" },
-            if check_only { " --check-only" } else { "" }
-        );
-        // --frames DIR (box-side /mnt/c path): check-only takes a playground screenshot per map there
-        let mut cmd = match f("--frames") {
-            Some(dir) => cmd.replacen("nohup setsid ", &format!("nohup setsid env BAKE_RUN_FRAMES='{dir}'{}{}{} ", f("--frame-at-ms").map(|v| format!(" BAKE_RUN_FRAME_AT_MS={v}")).unwrap_or_default(), f("--frame-shots").map(|v| format!(" BAKE_RUN_FRAME_SHOTS={v}")).unwrap_or_default(), f("--reverse-ms").map(|v| format!(" BAKE_RUN_REVERSE_MS={v}")).unwrap_or_default()), 1),
-            None => match f("--reverse-ms") {
-                Some(v) => cmd.replacen("nohup setsid ", &format!("nohup setsid env BAKE_RUN_REVERSE_MS={v} "), 1),
-                None => cmd,
-            },
-        };
+        // the box-side bake-run's arguments and environment (one list for both forms below)
+        let mut bake_args: Vec<String> = vec!["bake-run".into(), "--maps".into(), remote_maps.join(","), "--quality".into(), quality.clone(), "--max-maps".into(), group.to_string(), "--stage-plugin".into(), stage_plugin.clone(), "--report".into(), r_report.clone(), "--done".into(), r_done.clone()];
+        if startcheck {
+            bake_args.push("--startcheck".into());
+        }
+        if check_only {
+            bake_args.push("--check-only".into());
+        }
         // --load-timeout S / --compute-timeout S ride through to the box side (tiny 22's 21k items
         // did not open in the default 420 s, 2026-10-01)
-        for k in ["--load-timeout", "--compute-timeout", "--load-wait", "--shots", "--shot-every-ms", "--car-route"] {
+        for k in ["--load-timeout", "--compute-timeout", "--load-wait", "--shots", "--shot-every-ms", "--car-route", "--shootctl"] {
             if let Some(v) = f(k) {
-                cmd = cmd.replace(" > '", &format!(" {k} {v} > '"));
+                bake_args.push(k.into());
+                bake_args.push(v);
             }
         }
+        // --frames DIR (box-side /mnt/c path): check-only takes a playground screenshot per map there
+        let mut bake_env: Vec<(String, String)> = Vec::new();
+        if let Some(dir) = f("--frames") {
+            bake_env.push(("BAKE_RUN_FRAMES".into(), dir));
+            if let Some(v) = f("--frame-at-ms") {
+                bake_env.push(("BAKE_RUN_FRAME_AT_MS".into(), v));
+            }
+            if let Some(v) = f("--frame-shots") {
+                bake_env.push(("BAKE_RUN_FRAME_SHOTS".into(), v));
+            }
+        }
+        if let Some(v) = f("--reverse-ms") {
+            bake_env.push(("BAKE_RUN_REVERSE_MS".into(), v));
+        }
+        // --tmdrive-wait S: `tmdrive run --wait S` — a box another session holds is waited for up to
+        // S seconds, then the group fails as BOX BUSY (tmdrive's exit 75) instead of hanging
+        let tmdrive_wait = f("--tmdrive-wait");
         println!("[group {gi}] one hold for {} maps …", remote_maps.len());
-        // the pushed binary's exec bit does not survive `wsx push` (2026-10-01: "Permission denied" from tmdrive run)
-        wsx.sh(&format!("chmod +x '{box_tinyctl}'"))?;
-        wsx.sh(&cmd)?;
-        let done = match wsx.wait_done(&r_done, &r_log, Duration::from_secs(3600 * 2), &format!("bake-run group {gi}")) {
-            Ok(d) => d,
-            Err(e) => {
-                // the box side failed as a whole (no game, a panic): the rows it did write still count
-                println!("[group {gi}] box run FAILED: {} — reading what it reported", e.lines().next().unwrap_or(""));
-                format!("FAIL\t{e}")
+        let done = if wsx.is_local() {
+            // ON THE BOX (`--wsx local`, the club sync): tmdrive run in the foreground, its exit read
+            // directly — a refused hold is a verdict, not a missing done file
+            let _ = std::fs::remove_file(&r_done);
+            let log_f = std::fs::File::create(&r_log).map_err(|e| format!("{r_log}: {e}"))?;
+            let log_e = log_f.try_clone().map_err(|e| e.to_string())?;
+            let mut c = Command::new(&box_tmdrive);
+            c.arg("run");
+            if let Some(w) = &tmdrive_wait {
+                c.arg("--wait").arg(w);
+            }
+            c.arg("--purpose").arg(&purpose).arg("--").arg(&box_tinyctl).args(&bake_args).envs(bake_env.iter().map(|(k, v)| (k.as_str(), v.as_str()))).stdin(std::process::Stdio::null()).stdout(log_f).stderr(log_e);
+            let st = c.status().map_err(|e| format!("{box_tmdrive}: {e}"))?;
+            match std::fs::read_to_string(&r_done) {
+                Ok(d) if d.starts_with("OK") => d,
+                Ok(d) => format!("FAIL\t{}", d.trim()),
+                Err(_) if st.code() == Some(75) => format!("FAIL\tBOX BUSY: tmdrive refused the hold (another session holds the game){}", tmdrive_wait.as_ref().map(|w| format!(" after waiting {w} s")).unwrap_or_default()),
+                Err(_) => {
+                    let tail = std::fs::read_to_string(&r_log).unwrap_or_default();
+                    let tail: Vec<&str> = tail.lines().rev().take(8).collect();
+                    format!("FAIL\ttmdrive run exited {st} without a done file: {}", tail.into_iter().rev().collect::<Vec<_>>().join(" | "))
+                }
+            }
+        } else {
+            let q = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
+            let env_s: String = if bake_env.is_empty() { String::new() } else { format!("env {} ", bake_env.iter().map(|(k, v)| format!("{k}={}", q(v))).collect::<Vec<_>>().join(" ")) };
+            let cmd = format!(
+                "rm -f '{r_done}'; nohup setsid {env_s}{box_tmdrive} run{} --purpose {} -- {box_tinyctl} {} > '{r_log}' 2>&1 < /dev/null &",
+                tmdrive_wait.as_ref().map(|w| format!(" --wait {w}")).unwrap_or_default(),
+                q(&purpose),
+                bake_args.iter().map(|a| q(a)).collect::<Vec<_>>().join(" ")
+            );
+            // the pushed binary's exec bit does not survive `wsx push` (2026-10-01: "Permission denied" from tmdrive run)
+            wsx.sh(&format!("chmod +x '{box_tinyctl}'"))?;
+            wsx.sh(&cmd)?;
+            match wsx.wait_done(&r_done, &r_log, Duration::from_secs(3600 * 2), &format!("bake-run group {gi}")) {
+                Ok(d) => d,
+                Err(e) => {
+                    // the box side failed as a whole (no game, a panic): the rows it did write still count
+                    println!("[group {gi}] box run FAILED: {} — reading what it reported", e.lines().next().unwrap_or(""));
+                    format!("FAIL\t{e}")
+                }
             }
         };
         println!("[group {gi}] {}", done.trim());

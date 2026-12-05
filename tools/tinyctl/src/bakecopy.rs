@@ -78,6 +78,9 @@ pub fn cmd(args: &[String]) -> Result<(), String> {
                 bargs.push(v);
             }
         }
+        if tmmaps::cli::has(args, "--times-ceil-secs") {
+            bargs.push("--times-ceil-secs".into());
+        }
         // the same env the pipeline gave the shipped build
         let mut i = 0;
         while i < args.len() {
@@ -102,6 +105,17 @@ pub fn cmd(args: &[String]) -> Result<(), String> {
             bargs.push("--env".into());
             bargs.push(format!("TINY_PICTURE_SUFFIX=_p{part:02}{map_no:02}"));
         }
+        // --alias-base B (2026-12-04, the Altered BIG Cup club): item names from B + NN·10 000 — one
+        // deterministic range per (variant, map), so the shipped build and its bake copy agree name for
+        // name whenever they are built, and the three variants of one source never share a name (a
+        // player loads Tiny 01, then Giant x2 01 in one session; the game caches models by file name)
+        if let Some(base) = f("--alias-base").and_then(|p| p.parse::<usize>().ok()) {
+            let map_no: usize = nn.parse().unwrap_or(0);
+            bargs.push("--env".into());
+            bargs.push(format!("TINY_ALIAS_BASE={}", base + map_no * 10_000));
+            bargs.push("--env".into());
+            bargs.push(format!("TINY_PICTURE_SUFFIX=_b{}{map_no:02}", base / 1_000_000));
+        }
         if let Some((level, verts)) = &rung {
             bargs.push("--lod-pick".into());
             bargs.push(level.clone());
@@ -117,7 +131,10 @@ pub fn cmd(args: &[String]) -> Result<(), String> {
             bargs.push("--env".into());
             bargs.push("TINY_VEGET_INLINE=0".into());
         }
-        if zero_block {
+        // --keep-zone-block (forced, the club sync): the SHIPPED file was built with one kept zone block, so the
+        // copy keeps the same one — on Stadium a kept block ADDS objects to the lightmap table, so the two
+        // files must agree block for block (the Fall 2026 Stadium tinies, NOTE-stadium-kept-block.txt)
+        if zero_block || tmmaps::cli::has(args, "--keep-zone-block") {
             bargs.push("--keep-zone-block".into());
         }
         let rung_s = rung.as_ref().map(|(l, v)| format!("lod-pick {l}{}", v.as_ref().map(|v| format!(" min-verts {v}")).unwrap_or_default())).unwrap_or_else(|| "full".into());
