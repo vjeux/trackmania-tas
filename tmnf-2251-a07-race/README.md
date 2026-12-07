@@ -165,6 +165,12 @@ What was tried for a higher, later climb, with no keyboard run over the wall:
 The quantized igntuL run shows that keyboard can do the over phase from a strong
 enough climb.
 
+## What it takes, and a training overlay
+
+- [study/README.md](study/README.md): what a climb needs at the impact, the brake release and during the climb, from 50,002 simulated attempts.
+- [overlay/](overlay/README.md): `WallClimbCoach.as`, a TMInterface plugin that shows those values live and names the first rule each attempt broke.
+- The simulator reproduces igntuL's YouTube run exactly: checkpoint split 12.36, finish 19.39, and all 24 speedometer readings from 13.38 to 16.94 match.
+
 ## Reproduce
 
 ```

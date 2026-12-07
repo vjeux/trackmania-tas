@@ -5,12 +5,14 @@ mod approach;
 mod beam;
 mod bench;
 mod climb;
+mod coach;
 mod ctrl;
 mod fv;
 mod hud;
 mod human;
 mod human_prog;
 mod plot;
+mod plugin;
 mod probe;
 mod relscan;
 mod robust;
@@ -517,6 +519,8 @@ fn main() {
         "robclimb" => human_prog::cmd_robclimb(&a),
         "plot" => plot::cmd_plot(&a),
         "study" => study::cmd_study(&a),
+        "coach-eval" => study::cmd_coach_eval(&a),
+        "plugin-check" => plugin::cmd_plugin_check(&a),
         "study-report" => study_report::cmd_study_report(&a),
         "hud-keys" => hud::cmd_hud_keys(&a),
         "tapscan" => tapscan::cmd_tapscan(&a),

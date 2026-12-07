@@ -43,4 +43,45 @@ fn main() {
     println!("cargo:rerun-if-env-changed=FV_DIR");
     println!("cargo:rerun-if-env-changed=FV_BUILD");
     println!("cargo:rerun-if-changed={fv_build}/libforevervalidator_core.a");
+    println!("cargo:rustc-check-cfg=cfg(asbridge)");
+    println!("cargo:rerun-if-env-changed=AS_SDK");
+    println!("cargo:rerun-if-changed=cpp/asbridge.cpp");
+    // Optional: AS_SDK = an AngelScript SDK (angelcode.com, the folder holding sdk/) whose
+    // sdk/angelscript/lib/libangelscript.a is built (make in sdk/angelscript/projects/gnuc).
+    // Enables `plugin-check`, which runs the TMInterface overlay plugin outside the game.
+    if let Ok(sdk) = env::var("AS_SDK") {
+        let inc = format!("{sdk}/sdk/angelscript/include");
+        let addon = format!("{sdk}/sdk/add_on");
+        let srcs = [
+            "cpp/asbridge.cpp".to_string(),
+            format!("{addon}/scriptstdstring/scriptstdstring.cpp"),
+            format!("{addon}/scriptstdstring/scriptstdstring_utils.cpp"),
+            format!("{addon}/scriptarray/scriptarray.cpp"),
+            format!("{addon}/scriptbuilder/scriptbuilder.cpp"),
+            format!("{addon}/scripthelper/scripthelper.cpp"),
+        ];
+        let mut objs = Vec::new();
+        for (i, src) in srcs.iter().enumerate() {
+            let o = out.join(format!("asb{i}.o"));
+            let status = Command::new(&cxx)
+                .args(["-O2", "-std=c++17", "-fPIC", "-c"])
+                .arg(src)
+                .arg("-o")
+                .arg(&o)
+                .arg(format!("-I{inc}"))
+                .arg(format!("-I{addon}"))
+                .status()
+                .expect("running the C++ compiler");
+            assert!(status.success(), "compiling {src} failed");
+            objs.push(o);
+        }
+        let alib = out.join("libasbridge.a");
+        let _ = std::fs::remove_file(&alib);
+        let status = Command::new("ar").arg("rcs").arg(&alib).args(&objs).status().expect("running ar");
+        assert!(status.success(), "archiving libasbridge.a failed");
+        println!("cargo:rustc-link-lib=static=asbridge");
+        println!("cargo:rustc-link-search=native={sdk}/sdk/angelscript/lib");
+        println!("cargo:rustc-link-lib=static=angelscript");
+        println!("cargo:rustc-cfg=asbridge");
+    }
 }

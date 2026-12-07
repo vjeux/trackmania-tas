@@ -13,11 +13,11 @@ use crate::{die, Args};
 use std::io::Write;
 
 #[derive(Clone)]
-struct Attempt {
-    id: usize,
-    family: &'static str,
-    desc: String,
-    events: Vec<Event>,
+pub(crate) struct Attempt {
+    pub id: usize,
+    pub family: &'static str,
+    pub desc: String,
+    pub events: Vec<Event>,
 }
 
 /// Angle between the car's nose and the wall surface, in degrees: 90 = nose straight
@@ -217,7 +217,15 @@ pub fn cmd_study(a: &Args) {
     let text = std::fs::read_to_string(a.req("script")).unwrap_or_else(|e| die(&e.to_string()));
     let cut: i64 = a.num("cut", if family == "tas" { 12400 } else { 12500 });
     let prefix = Prefix::new(&canonical, &text, cut).unwrap_or_else(|e| die(&e));
+    let attempts = make_attempts(a, family, n, &mut r, &prefix, &canonical, origin, &text, cut);
+    let (scan_ms, step_ms, roll_ms, limit_ms) = (a.num("scan-ms", 1800i64), a.num("step-ms", 20i64), a.num("roll-ms", 4500i64), a.num("limit-ms", 21000i64));
+    study_run(a, &mut base, &prefix, threads, attempts, scan_ms, step_ms, roll_ms, limit_ms);
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn make_attempts(a: &Args, family: &str, n: usize, r: &mut Rng, prefix: &Prefix, canonical: &[Event], origin: i64, text: &str, cut: i64) -> Vec<Attempt> {
     let mut attempts = Vec::with_capacity(n + 1);
+    let mut r = r;
     match family {
         "tas" => {
             let ev = script::build_events(&canonical, &script::parse(&text).unwrap());
@@ -257,9 +265,13 @@ pub fn cmd_study(a: &Args) {
         }
         _ => die("--family tas|kbd|kbdrand"),
     }
-    let (scan_ms, step_ms, roll_ms, limit_ms) = (a.num("scan-ms", 1800i64), a.num("step-ms", 20i64), a.num("roll-ms", 4500i64), a.num("limit-ms", 21000i64));
+    attempts
+}
+
+#[allow(clippy::too_many_arguments)]
+fn study_run(a: &Args, base: &mut Sim, prefix: &Prefix, threads: usize, attempts: Vec<Attempt>, scan_ms: i64, step_ms: i64, roll_ms: i64, limit_ms: i64) {
     let out = a.req("out");
-    let results = run_parallel(&mut base, &prefix, threads, &attempts, |w, at| run_attempt(w, at, scan_ms, step_ms, roll_ms, limit_ms));
+    let results = run_parallel(base, prefix, threads, &attempts, |w, at| run_attempt(w, at, scan_ms, step_ms, roll_ms, limit_ms));
     let mut fa = std::io::BufWriter::new(std::fs::File::create(format!("{out}.attempts.tsv")).unwrap());
     let mut fr = std::io::BufWriter::new(std::fs::File::create(format!("{out}.releases.tsv")).unwrap());
     let ch: Vec<String> = FEAT_HEADER.split('\t').map(|h| format!("c_{h}")).collect();
@@ -282,4 +294,68 @@ pub fn cmd_study(a: &Args) {
     let rel_total: usize = results.iter().map(|r| r.releases.len()).sum();
     let rel_lift: usize = results.iter().map(|r| r.releases.iter().filter(|(_, o)| o.y_max >= 70.0).count()).sum();
     eprintln!("{} attempts: wall contact {with_contact}, own inputs lift {own_lift}, some release lifts {climbable}; releases {rel_total}, lifting {rel_lift}", attempts.len());
+}
+
+/// Run each attempt's own inputs through the coach and compare its verdict with
+/// what actually happened.
+pub fn cmd_coach_eval(a: &Args) {
+    use crate::coach::{Coach, Verdict};
+    use std::collections::BTreeMap;
+    let map = a.req("map");
+    let mut base = Sim::open(&a.packs(), map, 30000, Backend::OptimizedCpu, 0).unwrap_or_else(|e| die(&e));
+    let canonical = base.canonical();
+    let origin = script::origin_ms(&canonical);
+    let family = a.req("family");
+    let n: usize = a.num("n", 1000);
+    let threads: usize = a.num("threads", 38);
+    let mut r = Rng(a.num("seed", 1u64) | 1);
+    let text = std::fs::read_to_string(a.req("script")).unwrap_or_else(|e| die(&e.to_string()));
+    let cut: i64 = a.num("cut", if family == "tas" { 12400 } else { 12500 });
+    let prefix = Prefix::new(&canonical, &text, cut).unwrap_or_else(|e| die(&e));
+    let attempts = make_attempts(a, family, n, &mut r, &prefix, &canonical, origin, &text, cut);
+    let limit_ms: i64 = a.num("limit-ms", 21000);
+    let res = run_parallel(&mut base, &prefix, threads, &attempts, |w, at| {
+        let origin = w.prefix.origin;
+        w.restore_prefix();
+        w.sim.set_inputs(&at.events).unwrap();
+        let mut coach = Coach::default();
+        let mut o = Outcome { contact_ms: -1, over_ms: -1, finish_ms: -1, ..Default::default() };
+        loop {
+            let s = match w.sim.step(1) {
+                Ok(s) => s,
+                Err(_) => break,
+            };
+            let t = s.time_ms as i64 - origin - script::TICK_MS;
+            score_tick(&mut o, t, &s);
+            coach.step(&s, t);
+            if s.race_completed != 0 || t >= limit_ms || (t > 12000 && s.pos[1] < 55.0) || (coach.phase == crate::coach::Phase::Done && t > 12000 && o.over_ms < 0 && s.pos[1] < 64.6) {
+                break;
+            }
+            if o.contact_ms < 0 && t > 15500 {
+                break;
+            }
+        }
+        (Some(coach.verdict()), o, coach.message())
+    });
+    let class = |o: &Outcome| -> usize {
+        if o.over_ms >= 0 {
+            3
+        } else if o.y_max >= 79.0 {
+            2
+        } else if o.y_max >= 70.0 {
+            1
+        } else {
+            0
+        }
+    };
+    let mut table: BTreeMap<Verdict, [usize; 4]> = BTreeMap::new();
+    let mut examples: BTreeMap<Verdict, String> = BTreeMap::new();
+    for (v, o, m) in &res {
+        table.entry(v.unwrap()).or_insert([0; 4])[class(o)] += 1;
+        examples.entry(v.unwrap()).or_insert_with(|| m.clone());
+    }
+    println!("{} attempts ({family}): verdict x what happened (no lift < 70 m | lift 70-79 | top >= 79 | over)", res.len());
+    for (v, c) in &table {
+        println!("{:>8} {:>8} {:>8} {:>8}   {}   e.g. \"{}\"", c[0], c[1], c[2], c[3], v.name(), examples[v]);
+    }
 }
