@@ -89,8 +89,8 @@ The keyboard climb uses pablogd's real keyboard inputs (TMX replay 8744922) up t
 the checkpoint at 12.50, then keyboard only:
 
 ```
-12.86 rel right / press left   (turn into the wall, held through the impact at 13.33)
-13.32 press down               (brake, 10 ms before the impact)
+12.86 rel right / press left   (turn into the wall, held through the impact at 13.32)
+13.32 press down               (brake on the impact tick)
 13.83 rel left
 13.97 press right              (counter-steer under brake, 150 ms)
 14.12 rel right
