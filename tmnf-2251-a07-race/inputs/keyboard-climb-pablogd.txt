@@ -1,0 +1,38 @@
+# A07-Race (TMNF), keyboard-only stick + lift. ForeverTAS / TMInterface input format.
+# 0.00-12.49: pablogd 26.20 (TMX replay 8744922), his own keyboard inputs, through the checkpoint at 12.50.
+# 12.50 on: keyboard program found with tools/tmnf-lift (progclimb + release scan). Peak 79.61 m (wall top 80 m), no over.
+0.00 press up
+0.92 press left
+0.96 rel left
+1.21 press left
+1.24 rel left
+1.55 press left
+1.60 rel left
+3.24 press left
+3.26 rel left
+3.89 press left
+3.93 rel left
+4.27 press right
+4.30 rel right
+5.01 press right
+5.15 rel right
+7.02 press down
+7.08 rel down
+7.42 press right
+7.80 rel right
+7.84 press right
+9.06 rel right
+9.53 press left
+9.59 rel left
+10.06 press left
+10.12 rel left
+10.56 press right
+11.68 press down
+12.11 rel down
+12.86 rel right
+12.86 press left
+13.32 press down
+13.83 rel left
+13.97 press right
+14.12 rel right
+14.64 rel down

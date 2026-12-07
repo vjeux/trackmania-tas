@@ -2,8 +2,9 @@
 resolver = "2"
 members = ["mk64", "haul", "resim", "tmauto", "gbx", "asmshape", "asmdig", "ghost", "dsprobe", "chunkswap", "strpatch", "tmtraj", "tmmaps", "mapgeom", "tmsite", "shootctl", "clip", "uwlab", "vidread", "recon", "wsx", "pkz2", "rend", "wincrash", "tinyctl", "whitestick", "ghsession", "lightmap", "clientre", "tmdrive", "jumprig", "doorrig", "lmperf", "tmlb"]
 # tools/fk and tools/forkoracle are their own workspaces (they pin -O3 + LTO for
-# the engine paths); they are built from their own directories.
-exclude = ["fk", "forkoracle"]
+# the engine paths); they are built from their own directories. tools/tmnf-lift
+# too: it links ForeverValidator's C++ libraries (FV_DIR), see its README.
+exclude = ["fk", "forkoracle", "tmnf-lift"]
 
 # ONE VERSION FOR THE WHOLE TOOLCHAIN.
 #

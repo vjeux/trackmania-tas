@@ -1,0 +1,24 @@
+7 key events after 12.50
+UNPERTURBED: 13320	268.7	53.3	313.1	321	237	79.61	396.9	16910	-1	0.0	-1	18550	0.00	400.0
+  147 evals in 0.3 s (468/s)
+
+SINGLE-KEY SHIFT (ms): cell = F finish, O over, T top (y>=79), L lift (y>=70), s stuck only, . nothing
+               event \ shift-100 -90 -80 -70 -60 -50 -40 -30 -20 -10   0  10  20  30  40  50  60  70  80  90 100   window(lift)
+   12.86 rel right             .   .   .   .   .   .   .   .   .   s   T   T   T   T   T   T   T   T   T   T   T   0..100
+   12.86 press left            .   .   .   .   .   .   .   .   .   s   T   T   T   T   T   T   .   .   .   .   .   0..50
+   13.32 press down            .   s   .   s   s   .   s   s   s   s   T   s   s   .   s   .   s   .   s   .   .   0..0
+   13.83 rel left              .   .   .   .   .   .   .   .   .   .   T   s   s   s   .   s   .   s   .   .   .   0..0
+   13.97 press right           .   .   s   s   s   s   s   s   s   s   T   s   s   .   .   .   .   .   .   .   .   0..0
+   14.12 rel right             .   s   s   s   s   s   L   s   L   L   T   s   s   s   s   L   s   s   s   s   s   -40..50
+   14.64 rel down              L   L   L   L   L   L   L   L   L   T   T   T   T   T   T   T   T   T   L   L   L   -100..100
+
+MONTE CARLO: every key event shifted by normal noise (sigma), rounded to 10 ms; 1000 runs each
+   sigma    stuck     lift      top     over   finish median fin
+  1000 evals in 1.5 s (677/s)
+     5ms    86.0%    20.2%    17.8%     0.0%     0.0%          -
+  1000 evals in 1.7 s (579/s)
+    10ms    60.9%     1.4%     0.3%     0.0%     0.0%          -
+  1000 evals in 1.8 s (546/s)
+    20ms    29.3%     0.2%     0.0%     0.0%     0.0%          -
+  1000 evals in 1.8 s (552/s)
+    40ms    12.3%     0.1%     0.0%     0.0%     0.0%          -

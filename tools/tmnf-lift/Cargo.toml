@@ -1,0 +1,18 @@
+[package]
+name = "tmnf-lift"
+# kept in step by hand with tools/Cargo.toml's [workspace.package] version (own workspace, like fk)
+version = "1.0.0"
+edition = "2021"
+description = "TMNF A07-Race wall-climb (\"wingardium leviosa\") analysis on ForeverValidator's exact TMNF physics"
+build = "build.rs"
+
+# its own workspace: it links ForeverValidator's C++ libraries (FV_DIR), so tools/'s workspace build must not include it
+[workspace]
+
+[[bin]]
+name = "tmnf-lift"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = 3
+debug = 1
