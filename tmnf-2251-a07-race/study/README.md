@@ -27,7 +27,7 @@ only while this angle is above 45°.
 ## At the impact
 
 - **Angle at least 52°.** Of 11,364 random keyboard impacts below 52.3°, none
-  kept the wheel stuck for half a second. Best is 53–58°. Above 60° sticking
+  kept the wheel stuck for half a second. Best is about 53–60°. Above 60° sticking
   falls off again (1.8 % at 60–65°, 0.2 % at 65–70°).
 - **No airtime.** 1,884 of the 1,892 attempts that could still climb hit the
   wall with all four wheels on the floor.
