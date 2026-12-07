@@ -55,6 +55,7 @@ of `tools/`'s workspace build.
 | `study --family tas\|kbd\|kbdrand` / `study-report` | disturbed attempts released at every wall tick; success rates, angle x speed maps, decision trees (`--release-filter`, `--attempt-filter`) |
 | `coach-eval` | the wall-climb coach (`src/coach.rs`) on simulated attempts: its verdict against what happened |
 | `plugin-check --plugin X.as` | compiles the TMInterface overlay plugin against stand-ins of the API it uses and compares it with the coach tick by tick (build with `AS_SDK=<AngelScript SDK>`, its `sdk/angelscript/lib/libangelscript.a` built) |
+| `box --do windows\|shot\|focus\|rects\|raise\|key\|click\|type\|launch\|quit\|files\|cat` | drive TMNF on the WhiteStick box through `~/bin/whitestick`: window list, desktop grab (ffmpeg gdigrab), focus, keys and clicks (user32 via a PowerShell file on the box) |
 | `edit-script`, `quantize`, `progscript`, `hud-keys` | script edits; analog to keyboard; program to script; read a clip's key display |
 
 Script times are the race clock; an input at time T acts on the simulation at

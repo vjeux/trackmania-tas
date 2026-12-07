@@ -85,6 +85,8 @@ bool g_over = false;
 int g_lastTime = -1;
 bool g_verdictLogged = false;
 
+bool g_windowSized = false;
+
 // Live readout.
 float g_liveAngle = 0;
 bool g_liveOnWall = false;
@@ -93,8 +95,9 @@ int g_liveOthers = 0;
 float g_liveVy = 0;
 float g_liveKmh = 0;
 
-// The last attempts' verdicts.
+// The last attempts' verdicts, and the practice log written when wall_climb_coach_save_log is on.
 array<string> g_history;
+string g_log = "";
 
 // How TMInterface lays out the rotation matrix: 0 = its x/y/z fields are the
 // car's axes, 1 = they are rows. Read from the first seconds of driving
@@ -106,6 +109,7 @@ int g_votes1 = 0;
 void Main()
 {
     RegisterVariable("wall_climb_coach_show", true);
+    RegisterVariable("wall_climb_coach_save_log", false);
     RegisterSettingsPage("Wall Climb Coach", RenderSettings);
     log("Wall Climb Coach loaded.");
 }
@@ -113,6 +117,7 @@ void Main()
 void RenderSettings()
 {
     UI::CheckboxVar("Show the Wall Climb Coach window", "wall_climb_coach_show");
+    UI::CheckboxVar("Keep a practice log (Scripts\\wall_climb_coach_log.txt)", "wall_climb_coach_save_log");
     UI::TextWrapped("For A07-Race (TMNF). Thresholds from simulated attempts; see the repo's tmnf-2251-a07-race/study/README.md.");
 }
 
@@ -344,6 +349,12 @@ void FinishAttempt()
     if (g_history.Length > 8) {
         g_history.RemoveAt(8, g_history.Length - 8);
     }
+    if (GetVariableBool("wall_climb_coach_save_log")) {
+        g_log += T2(g_contact.t) + "  " + v + "\n";
+        CommandList f;
+        f.Content = g_log;
+        f.Save("wall_climb_coach_log.txt");
+    }
 }
 
 void ColoredText(const string&in s, const vec4&in color)
@@ -358,6 +369,10 @@ void Render()
 {
     if (!GetVariableBool("wall_climb_coach_show")) {
         return;
+    }
+    if (!g_windowSized) {
+        UI::SetNextWindowSize(vec2(640, 330));
+        g_windowSized = true;
     }
     if (UI::Begin("Wall Climb Coach")) {
         vec4 red = vec4(1.0f, 0.35f, 0.35f, 1.0f);

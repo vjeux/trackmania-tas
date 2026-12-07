@@ -20,6 +20,7 @@ mod script;
 mod study;
 mod study_report;
 mod tapscan;
+mod tmnfbox;
 
 use fv::*;
 use std::collections::HashMap;
@@ -521,6 +522,7 @@ fn main() {
         "study" => study::cmd_study(&a),
         "coach-eval" => study::cmd_coach_eval(&a),
         "plugin-check" => plugin::cmd_plugin_check(&a),
+        "box" => tmnfbox::cmd_box(&a),
         "study-report" => study_report::cmd_study_report(&a),
         "hud-keys" => hud::cmd_hud_keys(&a),
         "tapscan" => tapscan::cmd_tapscan(&a),

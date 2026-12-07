@@ -99,6 +99,12 @@ mod imp {
         let mut out = vec![0u8; 1 << 16];
         let r = unsafe { asb_init(b, out.as_mut_ptr() as *mut c_char, out.len() as i32) };
         println!("compiled and initialised: {} (init {r})", buf_str(&out));
+        if a.has("compile-only") {
+            unsafe { asb_messages(b, out.as_mut_ptr() as *mut c_char, out.len() as i32) };
+            print!("{}", buf_str(&out));
+            unsafe { asb_free(b) };
+            return;
+        }
 
         let map = a.req("map");
         let mut base = Sim::open(&a.packs(), map, 30000, Backend::OptimizedCpu, 0).unwrap_or_else(|e| die(&e));

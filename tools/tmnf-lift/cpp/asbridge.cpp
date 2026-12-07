@@ -26,6 +26,10 @@ namespace {
 
 struct Vec3 { float x, y, z; };
 struct Vec4 { float x, y, z, w; };
+struct Vec2 { float x, y; };
+void Vec2Init2(float x, float y, void *m) { new (m) Vec2{x, y}; }
+void Vec2Default(void *m) { new (m) Vec2{0, 0}; }
+void UISetNextWindowSize(const Vec2 &) {}
 struct Mat3 { Vec3 x, y, z; };
 struct Iso4 { Mat3 Rotation; Vec3 Position; };
 struct HmsStateDyna { Iso4 Location; Vec3 LinearSpeed; Vec3 AngularSpeed; };
@@ -35,6 +39,15 @@ struct SimWheel { RealTimeState RTState; Vec3 OffsetFromVehicle; };
 struct SimWheels { SimWheel w[4]; };  // FrontLeft, FrontRight, BackRight, BackLeft
 struct SceneVehicleCar { float InputGas, InputBrake, InputSteer; Vec3 CurrentLocalSpeed; };
 struct SimManager { int RaceTime; HmsDyna dyna; SimWheels wheels; SceneVehicleCar car; };
+
+struct CommandListStub { std::string content; };
+void ClDefault(void *m) { new (m) CommandListStub(); }
+void ClDestroy(CommandListStub *c) { c->~CommandListStub(); }
+CommandListStub &ClAssign(const CommandListStub &o, CommandListStub *c) { c->content = o.content; return *c; }
+std::string ClGetContent(CommandListStub *c) { return c->content; }
+void ClSetContent(const std::string &s, CommandListStub *c) { c->content = s; }
+std::string *g_saved = nullptr;
+bool ClSave(const std::string &path, CommandListStub *c) { *g_saved += "[" + path + "]\n" + c->content; return true; }
 
 struct PluginInfo {
     int refs = 1;
@@ -95,6 +108,8 @@ void Log(const std::string &s) { *g_log += s + "\n"; }
 bool RegisterVariableBool(const std::string &n, bool d) { if (!g_vars->count(n)) (*g_vars)[n] = d; return true; }
 bool GetVariableBool(const std::string &n) { auto it = g_vars->find(n); return it != g_vars->end() && it->second; }
 void RegisterSettingsPage(const std::string &, asIScriptFunction *f) { if (f) f->Release(); }
+void SetVariableBool(const std::string &n, bool v) { (*g_vars)[n] = v; }
+void ExecuteCommandStub(const std::string &c) { *g_log += "command: " + c + "\n"; }
 
 std::string *g_msgs = nullptr;
 void MessageCallback(const asSMessageInfo *msg, void *) {
@@ -130,6 +145,11 @@ bool RegisterApi(asIScriptEngine *e) {
     CHECK(e->RegisterObjectProperty("vec3", "float x", asOFFSET(Vec3, x)));
     CHECK(e->RegisterObjectProperty("vec3", "float y", asOFFSET(Vec3, y)));
     CHECK(e->RegisterObjectProperty("vec3", "float z", asOFFSET(Vec3, z)));
+    CHECK(e->RegisterObjectType("vec2", sizeof(Vec2), asOBJ_VALUE | asOBJ_POD | asOBJ_APP_CLASS_ALLFLOATS | asGetTypeTraits<Vec2>()));
+    CHECK(e->RegisterObjectBehaviour("vec2", asBEHAVE_CONSTRUCT, "void f()", asFUNCTION(Vec2Default), asCALL_CDECL_OBJLAST));
+    CHECK(e->RegisterObjectBehaviour("vec2", asBEHAVE_CONSTRUCT, "void f(float, float)", asFUNCTION(Vec2Init2), asCALL_CDECL_OBJLAST));
+    CHECK(e->RegisterObjectProperty("vec2", "float x", asOFFSET(Vec2, x)));
+    CHECK(e->RegisterObjectProperty("vec2", "float y", asOFFSET(Vec2, y)));
     CHECK(e->RegisterObjectType("vec4", sizeof(Vec4), asOBJ_VALUE | asOBJ_POD | asOBJ_APP_CLASS_ALLFLOATS | asGetTypeTraits<Vec4>()));
     CHECK(e->RegisterObjectBehaviour("vec4", asBEHAVE_CONSTRUCT, "void f()", asFUNCTION(Vec4Default), asCALL_CDECL_OBJLAST));
     CHECK(e->RegisterObjectBehaviour("vec4", asBEHAVE_CONSTRUCT, "void f(float, float, float, float)", asFUNCTION(Vec4Init4), asCALL_CDECL_OBJLAST));
@@ -187,16 +207,26 @@ bool RegisterApi(asIScriptEngine *e) {
     CHECK(e->RegisterObjectProperty("PluginInfo", "string Author", asOFFSET(PluginInfo, Author)));
     CHECK(e->RegisterObjectProperty("PluginInfo", "string Version", asOFFSET(PluginInfo, Version)));
     CHECK(e->RegisterObjectProperty("PluginInfo", "string Description", asOFFSET(PluginInfo, Description)));
+    CHECK(e->RegisterObjectType("CommandList", sizeof(CommandListStub), asOBJ_VALUE | asOBJ_APP_CLASS_CDAK));
+    CHECK(e->RegisterObjectBehaviour("CommandList", asBEHAVE_CONSTRUCT, "void f()", asFUNCTION(ClDefault), asCALL_CDECL_OBJLAST));
+    CHECK(e->RegisterObjectBehaviour("CommandList", asBEHAVE_DESTRUCT, "void f()", asFUNCTION(ClDestroy), asCALL_CDECL_OBJLAST));
+    CHECK(e->RegisterObjectMethod("CommandList", "CommandList &opAssign(const CommandList &in)", asFUNCTION(ClAssign), asCALL_CDECL_OBJLAST));
+    CHECK(e->RegisterObjectMethod("CommandList", "string get_Content() property", asFUNCTION(ClGetContent), asCALL_CDECL_OBJLAST));
+    CHECK(e->RegisterObjectMethod("CommandList", "void set_Content(const string&in) property", asFUNCTION(ClSetContent), asCALL_CDECL_OBJLAST));
+    CHECK(e->RegisterObjectMethod("CommandList", "bool Save(const string&in)", asFUNCTION(ClSave), asCALL_CDECL_OBJLAST));
     CHECK(e->RegisterFuncdef("void RenderSettingsPage()"));
     CHECK(e->RegisterGlobalFunction("void log(const string&in)", asFUNCTION(Log), asCALL_CDECL));
     CHECK(e->RegisterGlobalFunction("bool RegisterVariable(const string&in, bool)", asFUNCTION(RegisterVariableBool), asCALL_CDECL));
     CHECK(e->RegisterGlobalFunction("bool GetVariableBool(const string&in)", asFUNCTION(GetVariableBool), asCALL_CDECL));
+    CHECK(e->RegisterGlobalFunction("void SetVariable(const string&in, bool)", asFUNCTION(SetVariableBool), asCALL_CDECL));
+    CHECK(e->RegisterGlobalFunction("void ExecuteCommand(const string&in)", asFUNCTION(ExecuteCommandStub), asCALL_CDECL));
     CHECK(e->RegisterGlobalFunction("void RegisterSettingsPage(const string&in, RenderSettingsPage@)", asFUNCTION(RegisterSettingsPage), asCALL_CDECL));
     CHECK(e->SetDefaultNamespace("UI"));
     CHECK(e->RegisterEnum("Col"));
     CHECK(e->RegisterEnumValue("Col", "Text", 0));
     CHECK(e->RegisterGlobalFunction("bool Begin(const string&in, int flags = 0)", asFUNCTION(UIBegin), asCALL_CDECL));
     CHECK(e->RegisterGlobalFunction("void End()", asFUNCTION(UIEnd), asCALL_CDECL));
+    CHECK(e->RegisterGlobalFunction("void SetNextWindowSize(const vec2&in)", asFUNCTION(UISetNextWindowSize), asCALL_CDECL));
     CHECK(e->RegisterGlobalFunction("bool Text(const string&in)", asFUNCTION(UIText), asCALL_CDECL));
     CHECK(e->RegisterGlobalFunction("bool TextDimmed(const string&in)", asFUNCTION(UITextDimmed), asCALL_CDECL));
     CHECK(e->RegisterGlobalFunction("bool TextWrapped(const string&in)", asFUNCTION(UIText), asCALL_CDECL));
@@ -234,10 +264,11 @@ struct AsbBridge {
     SimManager sim{};
     std::vector<std::string> ui;
     std::map<std::string, bool> vars;
-    std::string log, msgs;
+    std::string log, msgs, saved;
 };
 
 static void Bind(AsbBridge *b) {
+    g_saved = &b->saved;
     g_ui = &b->ui;
     g_vars = &b->vars;
     g_log = &b->log;
@@ -345,8 +376,9 @@ int asb_render(AsbBridge *b, char *out, int len) {
 }
 
 int asb_messages(AsbBridge *b, char *out, int len) {
-    CopyOut(b->msgs + b->log, out, len);
+    CopyOut(b->msgs + b->log + (b->saved.empty() ? "" : "saved files:\n" + b->saved), out, len);
     b->log.clear();
+    b->saved.clear();
     return 0;
 }
 
