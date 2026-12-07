@@ -1,0 +1,79 @@
+
+ATTEMPTS: 19608 with a wall contact of 20000; stuck >= 0.5 s: 2.2%, some brake release climbs: 0.0%, own inputs climb: 0.0%
+
+by the car's angle into the wall at first contact (deg)
+             bin        n    stuck climbable  climbed
+            < 40     5001     0.0%     0.0%     0.0%
+        40 .. 45     1777     0.0%     0.0%     0.0%
+        45 .. 50     3124     0.0%     0.0%     0.0%
+      50 .. 52.5     1521     0.1%     0.0%     0.0%
+      52.5 .. 55     1531    11.8%     0.0%     0.0%
+      55 .. 57.5     1429     9.0%     0.0%     0.0%
+      57.5 .. 60     1386     5.7%     0.0%     0.0%
+        60 .. 65     2325     1.8%     0.0%     0.0%
+        65 .. 70     1470     0.2%     0.0%     0.0%
+           >= 70       44     0.0%     0.0%     0.0%
+
+by direction of travel into the wall at first contact (deg; 0 = along it)
+             bin        n    stuck climbable  climbed
+            < 20     1721     0.0%     0.0%     0.0%
+        20 .. 30     1993     0.0%     0.0%     0.0%
+        30 .. 40     4879     2.1%     0.0%     0.0%
+        40 .. 45     3117     3.7%     0.0%     0.0%
+        45 .. 50     3589     2.7%     0.0%     0.0%
+        50 .. 55     2221     4.6%     0.0%     0.0%
+        55 .. 60     1133     0.8%     0.0%     0.0%
+        60 .. 70      955     0.7%     0.0%     0.0%
+
+by speed at first contact (km/h)
+             bin        n    stuck climbable  climbed
+           < 200     5615     2.2%     0.0%     0.0%
+      200 .. 220     3247     4.6%     0.0%     0.0%
+      220 .. 230     2269     0.5%     0.0%     0.0%
+      230 .. 240     2200     3.7%     0.0%     0.0%
+      240 .. 250     1131     0.0%     0.0%     0.0%
+      250 .. 260      449     0.0%     0.0%     0.0%
+      260 .. 270     1700     3.8%     0.0%     0.0%
+      270 .. 280     2997     0.0%     0.0%     0.0%
+
+by where along the wall (x, m)
+             bin        n    stuck climbable  climbed
+      300 .. 305      379     0.0%     0.0%     0.0%
+      305 .. 310     4332     1.8%     0.0%     0.0%
+      310 .. 315     4977     7.2%     0.0%     0.0%
+      315 .. 320     4358     0.0%     0.0%     0.0%
+      320 .. 330     4630     0.0%     0.0%     0.0%
+          >= 330      932     0.0%     0.0%     0.0%
+
+by other wheels on the ground at first contact (count; 0 = airborne)
+             bin        n    stuck climbable  climbed
+           < 0.5      405     0.7%     0.0%     0.0%
+      0.5 .. 1.5     5498     3.1%     0.0%     0.0%
+      1.5 .. 2.5      865    10.9%     0.0%     0.0%
+          >= 2.5    12840     1.3%     0.0%     0.0%
+
+by vertical speed at first contact (m/s)
+             bin        n    stuck climbable  climbed
+            < -1      696     0.0%     0.0%     0.0%
+         -1 .. 0    10712     3.2%     0.0%     0.0%
+          0 .. 1     8200     1.2%     0.0%     0.0%
+
+by brake at first contact (0/1)
+             bin        n    stuck climbable  climbed
+           < 0.5    10222     3.7%     0.0%     0.0%
+          >= 0.5     9386     0.6%     0.0%     0.0%
+
+by steering at first contact (-1 full left)
+             bin        n    stuck climbable  climbed
+         < -0.95    14178     2.4%     0.0%     0.0%
+            >= 0     5430     1.7%     0.0%     0.0%
+
+DECISION TREE for stuck >= 0.5 s from the first-contact state (depth 3, leaves >= 100):
+     0.0%  (n=  11364)  angle < 52.34
+     5.3%  (n=   2797)  angle >= 52.34 and vy < -0.08 and dangle < 50.75
+     0.4%  (n=   3843)  angle >= 52.34 and vy < -0.08 and dangle >= 50.75
+    20.7%  (n=   1191)  angle >= 52.34 and vy >= -0.08 and brake < 0.50
+     5.1%  (n=    413)  angle >= 52.34 and vy >= -0.08 and brake >= 0.50
+
+DECISION TREE for some release climbs from the first-contact state (depth 3, leaves >= 100):
+     0.0%  (n=  19608)  all

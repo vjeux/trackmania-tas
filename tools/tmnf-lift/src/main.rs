@@ -15,6 +15,8 @@ mod probe;
 mod relscan;
 mod robust;
 mod script;
+mod study;
+mod study_report;
 mod tapscan;
 
 use fv::*;
@@ -514,6 +516,8 @@ fn main() {
         "robust" => robust::cmd_robust(&a),
         "robclimb" => human_prog::cmd_robclimb(&a),
         "plot" => plot::cmd_plot(&a),
+        "study" => study::cmd_study(&a),
+        "study-report" => study_report::cmd_study_report(&a),
         "hud-keys" => hud::cmd_hud_keys(&a),
         "tapscan" => tapscan::cmd_tapscan(&a),
         "tapscan2" => tapscan::cmd_tapscan2(&a),
