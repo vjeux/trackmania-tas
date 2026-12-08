@@ -55,34 +55,29 @@ mod imp {
         CStr::from_bytes_until_nul(buf).map(|c| c.to_string_lossy().into_owned()).unwrap_or_default()
     }
 
-    /// The coach category a plugin message belongs to.
-    fn category(msg: &str) -> Option<Verdict> {
-        let m = msg;
-        let pairs: [(&str, Verdict); 19] = [
-            ("Over the wall", Verdict::Over),
-            ("Reached the top", Verdict::TopNoOver),
-            ("then steering broke the grip", Verdict::Steered),
-            ("then the front-left wheel lost grip", Verdict::SlippedInClimb),
-            ("then the angle drifted under 45", Verdict::DriftedOut),
-            ("too shallow", Verdict::TooShallow),
-            ("too steep", Verdict::TooSteep),
-            ("Airborne at the impact", Verdict::Airborne),
-            ("Not braking at the impact", Verdict::NoBrake),
-            ("did not stay on the wall", Verdict::DidNotStick),
-            ("Never let go of the brake", Verdict::NoRelease),
-            ("while the front-left wheel was slipping", Verdict::ReleasedSlipping),
-            ("still down", Verdict::ReleasedTouching),
-            ("before the car was rising", Verdict::ReleasedNotRising),
-            ("at this speed it needs", Verdict::AngleSpeedMismatch),
-            ("Steered during the climb", Verdict::Steered),
-            ("lost grip during the climb", Verdict::SlippedInClimb),
-            ("drifted under 45 deg at", Verdict::DriftedOut),
-            ("No rule broken", Verdict::Unexplained),
-        ];
-        if m.starts_with("Climbed to") && !m.contains("then") {
-            return Some(Verdict::Unexplained);
-        }
-        pairs.iter().find(|(k, _)| m.contains(k)).map(|(_, v)| *v)
+    /// The coach verdict a plugin VerdictKey() names.
+    fn category(key: &str) -> Option<Verdict> {
+        Some(match key {
+            "TooShallow" => Verdict::TooShallow,
+            "TooSteep" => Verdict::TooSteep,
+            "Airborne" => Verdict::Airborne,
+            "NoBrake" => Verdict::NoBrake,
+            "DidNotStick" => Verdict::DidNotStick,
+            "NoRelease" => Verdict::NoRelease,
+            "ReleasedSlipping" => Verdict::ReleasedSlipping,
+            "ReleasedTouching" => Verdict::ReleasedTouching,
+            "ReleasedNotRising" => Verdict::ReleasedNotRising,
+            "AngleSpeedMismatch" => Verdict::AngleSpeedMismatch,
+            "Steered" => Verdict::Steered,
+            "SlippedInClimb" => Verdict::SlippedInClimb,
+            "DriftedOut" => Verdict::DriftedOut,
+            "RanOutOfSpeed" => Verdict::RanOutOfSpeed,
+            "TopNoOver" => Verdict::TopNoOver,
+            "Over" => Verdict::Over,
+            "Unexplained" => Verdict::Unexplained,
+            "NoContact" => Verdict::NoContact,
+            _ => return None,
+        })
     }
 
     pub fn run(a: &Args) {
@@ -120,7 +115,9 @@ mod imp {
         let mut w = Worker::new(&mut base, &prefix).unwrap();
         let limit_ms: i64 = a.num("limit-ms", 21000);
         let reset = CString::new("ResetAttempt(); g_lastTime = -1;").unwrap();
-        let verdict_decl = CString::new("string Verdict()").unwrap();
+        let verdict_decl = CString::new("string VerdictKey()").unwrap();
+        let render_attempt: usize = a.num("render-attempt", 0);
+        let render_at: Vec<i64> = a.get("render-at").unwrap_or("").split(',').filter(|s| !s.is_empty()).map(|s| s.parse().unwrap()).collect();
         let mut agree: BTreeMap<(Verdict, Option<Verdict>), usize> = BTreeMap::new();
         let mut step_errors = 0usize;
         let mut sample: Option<(String, String)> = None;
@@ -158,6 +155,10 @@ mod imp {
                 };
                 if unsafe { asb_step(b, &st) } != 0 {
                     step_errors += 1;
+                }
+                if k == render_attempt && render_at.contains(&t) {
+                    unsafe { asb_render(b, out.as_mut_ptr() as *mut c_char, out.len() as i32) };
+                    println!("---- attempt {k} at race time {t} ----\n{}", buf_str(&out));
                 }
                 if k == dbg_attempt && t >= dbg_from && t <= dbg_to {
                     let fl = crate::wheel_world(&s, 0);

@@ -168,7 +168,12 @@ enough climb.
 ## What it takes, and a training overlay
 
 - [study/README.md](study/README.md): what a climb needs at the impact, the brake release and during the climb, from 50,002 simulated attempts.
-- [overlay/](overlay/README.md): `WallClimbCoach.as`, a TMInterface plugin that shows those values live and names the first rule each attempt broke. Tested in the real game: the keyboard climb reaches 79.6 m there too ([screenshots and clip](https://artifacts.internalmeta.com/a/1026918523804856)).
+- [overlay/](overlay/README.md): `WallClimbCoach.as`, a TMInterface plugin that coaches you through the climb:
+  - a banner says the one thing to do now (turn in, hold the brake, get ready, LET GO, hands off);
+  - each rule is a light or a meter that turns green;
+  - after the try it names the first rule you broke.
+
+  The LET GO light comes on at 5+ m/s rising; letting go on it climbed in 95 % of the simulated keyboard tries. Tested in the real game: the keyboard climb reaches 79.6 m there too ([screenshots and clip](https://artifacts.internalmeta.com/a/1026918523804856)).
 - The simulator reproduces igntuL's YouTube run exactly: checkpoint split 12.36, finish 19.39, and all 24 speedometer readings from 13.38 to 16.94 match.
 
 ## Reproduce

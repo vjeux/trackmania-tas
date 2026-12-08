@@ -87,10 +87,12 @@ public class TmnfWin {{
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
   [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint f);
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
+  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
 }}
 '@
 [void][TmnfWin]::SetProcessDPIAware()
-$ids = @(Get-Process TmForever -ErrorAction SilentlyContinue | ForEach-Object {{ $_.Id }})
+$ids = @(Get-Process {proc} -ErrorAction SilentlyContinue | ForEach-Object {{ $_.Id }})
 $script:found = New-Object System.Collections.ArrayList
 [TmnfWin]::EnumWindows([TmnfWin+EnumProc]{{ param($h, $l)
   $p = 0; [void][TmnfWin]::GetWindowThreadProcessId($h, [ref]$p)
@@ -98,12 +100,13 @@ $script:found = New-Object System.Collections.ArrayList
     $sb = New-Object Text.StringBuilder 256; [void][TmnfWin]::GetWindowText($h, $sb, 256)
     $r = New-Object TmnfWin+RECT; [void][TmnfWin]::GetWindowRect($h, [ref]$r)
     [void]$script:found.Add(("{{0}} '{{1}}' {{2}},{{3}} {{4}}x{{5}}" -f $h, $sb.ToString(), $r.L, $r.T, ($r.R - $r.L), ($r.B - $r.T)))
-    if ($true -eq {raise}) {{ [void][TmnfWin]::SetWindowPos($h, [IntPtr](-1), 0, 0, 0, 0, 0x43) }}
+    if ($true -eq {raise}) {{ if ([TmnfWin]::IsIconic($h)) {{ [void][TmnfWin]::ShowWindow($h, 9) }}; [void][TmnfWin]::SetWindowPos($h, [IntPtr](-1), 0, 0, 0, 0, 0x43) }}
   }}
   return $true }}, [IntPtr]::Zero) | Out-Null
 $script:found
 "#,
-                raise = if raise { "$true" } else { "$false" }
+                raise = if raise { "$true" } else { "$false" },
+                proc = a.get("proc").unwrap_or("TmForever")
             );
             print!("{}", powershell(&script));
         }
@@ -125,11 +128,12 @@ $script:found
                 _ => 0,
             };
             let ext = if matches!(vk, 0x25..=0x28 | 0x2E) { 1 } else { 0 };
+            let focus = if a.has("no-focus") { String::new() } else { focus_block() };
             print!(
                 "{}",
                 powershell(&format!(
                     "{USER32}{}$k::keybd_event({vk}, {scan}, {ext}, [System.UIntPtr]::Zero); Start-Sleep -Milliseconds {hold}; $k::keybd_event({vk}, {scan}, {}, [System.UIntPtr]::Zero)\nWrite-Output 'key sent'\n",
-                    focus_block(),
+                    focus,
                     ext | 2
                 ))
             );

@@ -59,12 +59,24 @@ only while this angle is above 45°.
   The keyboard climb is the slow, deep version.
 - **A steady angle.** On the keyboard line at 55–60°: 76 % lift when the angle
   holds within ±5°/s, under 20 % while it swings.
+- **A cue a human can follow.** Let go when everything above holds and the car
+  rises at 5 m/s or more (7 over 102.5 km/h). On 6,001 jittered keyboard
+  attempts (`tmnf-lift cue-eval`), letting go within 0.3 s of that moment climbed
+  in 95.3–95.7 % of the 255 attempts that reached it, and 73 % of them got to the top.
+  The moment lasts 0.66 s (median). The coach's LET GO light uses this rule.
+- **Sooner climbs higher, later is safer.** Holding the brake does not stop the
+  climb, but it bleeds speed. On the keyboard line:
+  - let go at 14.64 (rising 3.0 m/s): peak 79.6 m;
+  - at 14.90 (5.7 m/s): 77.7 m;
+  - never: 76.1 m.
 
 ## During the climb
 
 - **No steering keys.** Full lock makes the wheel slip in one tick.
-- **The angle drifts toward 45°.** The climb has to reach the top before the
-  angle crosses 45°. The keyboard climb takes 2 s to drift from 58° to 45°.
+- **Climbs that end on the wall run out of speed, not angle.** The engine drops
+  the wheel under 45°, but the checked climbs never got there:
+  - on the keyboard climb the angle never went under 53.6°, and it was 70° near the top;
+  - among 10,002 coach-checked attempts, 14 had the wall wheel let go below the top without slipping or steering. All 14 still had more than 47°.
 - **How high it goes depends on the speed when the climb starts.**
   - 95 km/h tops out at 79.6 m, just under the 80 m wall top.
   - igntuL starts at 121 km/h and reaches 81.2 m, which gets him over.

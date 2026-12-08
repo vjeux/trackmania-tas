@@ -1,36 +1,98 @@
 # Wall Climb Coach: a training overlay for A07's wall climb (TMInterface plugin)
 
 `WallClimbCoach.as` is a TMInterface plugin for TrackMania Nations/United
-Forever. While you practise A07-Race's wall climb it shows the live values
-that decide the climb. After each attempt it names the first thing that went
-wrong.
+Forever. While you practise A07-Race's wall climb, it tells you the one thing to
+do now. It also shows every rule of the climb as a light that turns green when
+you meet it. After each attempt it names the first rule you broke.
 
-**Live:**
-- wall angle, the angle between the car's nose and the wall: red under 45°
-  (the engine ignores the wheel), yellow outside 52–62°, green inside;
-- whether the front-left wheel is on the wall, and gripping or **slipping**;
-- other wheels still down, vertical speed, speed.
+Screenshots and a clip from the real game: https://artifacts.internalmeta.com/a/1026918523804856
 
-**At the impact and at the brake release:** angle, speed, wheels down, brake,
-vertical speed, grip.
+## What you see
 
-**Verdict after each attempt**, the first rule broken, in the order they
-happen. It keeps the last 8.
+**The banner** at the top says what to do now:
 
-| verdict | rule (from the [study](../study/README.md)) |
+| colour | banner | when |
+|---|---|---|
+| grey-blue | TURN INTO THE WALL: hit it at 53-60°, wheels down, braking | in the corridor before the wall |
+| amber | HOLD THE BRAKE: wait: *what is still missing* | on the wall, not ready to let go |
+| yellow | GET READY...: rising *x* m/s, let go at 5 | every other light green, rising 3+ m/s (5+ over 102.5 km/h) |
+| green | LET GO OF THE BRAKE! | every light green, rising 5+ m/s (7+ over 102.5 km/h) |
+| blue | HANDS OFF, CLIMBING: *y* m, the top is 80 m | after you let go |
+| red | RESTART: *the fix* | the hit already broke a rule, so this try cannot climb |
+| red / orange / teal / green | the verdict | after the try |
+
+**The checklist** has three steps. Each row shows a name, a light or a meter, your value and the target:
+
+1. **HIT THE WALL**
+   - Angle: a meter from 40 to 70°, green at 53-60°.
+   - Wheels down: three lights, one per wheel off the wall.
+   - Brake: one light.
+2. **HOLD BRAKE, LET GO**
+   - Wall wheel: gripping or slipping.
+   - Wheels up: three lights.
+   - Rising: vertical speed on a meter from 0 to 8 m/s. Red under 2, yellow up to the let-go point, green from it on.
+   - Angle: the green band depends on your speed: 55-60.5° under 100 km/h, 45-50.5° over 105 km/h, either band in between.
+   - Speed: blue, because there is no wrong value. Faster climbs higher.
+3. **CLIMB, HANDS OFF**
+   - Height: a meter from 64 to 82 m; the top is 80 m.
+   - Angle: live during the climb, then the lowest it got. Above 45° is good.
+   - Steering: none below 78 m. At the top, steering is how you get over.
+
+**Meters** are rows of dots coloured by zone (red, yellow, green). They light up to your value.
+
+**Step pills:**
+- NOW: the step you are on.
+- OK: the step is done.
+- FIX: this step failed.
+- RISKY: you let go outside the keyboard rules, but the car is still climbing. Analog trim can do that.
+
+**Tries:** the last 14 tries, each shown as the step that failed (1, 2, 3), TOP or OVER, plus the counts.
+
+## When the LET GO light turns green
+
+The light turns green when every other light is green and the car rises at 5 m/s or more. Over 102.5 km/h it needs 7 m/s.
+
+`tmnf-lift cue-eval` tested this rule on 6,001 simulated keyboard tries with jittered inputs:
+- The light came on in 255 of them.
+- Letting go within 0.3 s of the light climbed past 70 m in 95.3-95.7 % of those tries.
+- 73 % of those tries reached the top.
+- The light stays on for 0.66 s (median), so it can be followed by hand.
+- With 4 and 6 m/s as the thresholds, only 78 % climbed.
+- On 6,001 analog tries, letting go at the light climbed in 98.8 % of them.
+
+**Letting go sooner climbs higher, but fails more often.** The yellow banner says so.
+
+| let go at (base keyboard line) | rising | peak |
+|---|---|---|
+| 14.64 | 3.0 m/s | 79.6 m (top) |
+| 14.80 | 4.7 m/s | 78.3 m |
+| 14.90 (the light is green) | 5.7 m/s | 77.7 m |
+| 15.10 | 7.6 m/s | 77.2 m |
+| never | | 76.1 m |
+
+Holding the brake does not stop the climb, because the wall wheel keeps its grip.
+
+## Verdicts (the first rule broken)
+
+| banner | rule (from the [study](../study/README.md)) |
 |---|---|
-| Hit the wall at X deg: too shallow / too steep | impact angle 52–62°, best 53–60° |
-| Airborne at the impact | all four wheels on the floor when the front-left hits |
-| Not braking at the impact | brake held as the front wheel hits |
-| The wheel did not stay on the wall | front-left alone on the wall for 0.5 s |
-| Let go … while the front-left wheel was slipping | release only while it grips |
-| Let go … with other wheel(s) still down | release once only the wall wheel touches |
-| Let go … before the car was rising | at least 2 m/s up at the release (4+ is safe) |
-| Let go at X km/h with the angle at Y | under 100 km/h: 55–60°; over 105 km/h: 45–50° |
-| Climbed to X m, then steering broke the grip | no arrow keys while climbing |
-| Climbed to X m, then the front-left wheel lost grip / the angle drifted under 45° | the climb ended on the wall |
-| Reached the top but did not get over | not enough speed at the top |
-| Over the wall! | |
+| TURN IN MORE / TURN IN LESS: hit at *x*°, aim 53-60° | impact angle 52-62°, best 53-60° |
+| LAND BEFORE THE WALL | all four wheels on the floor when the front-left hits |
+| BRAKE AS YOU HIT | brake held as the front wheel hits |
+| THE WHEEL DID NOT STICK | front-left alone on the wall for 0.5 s |
+| LET GO OF THE BRAKE ON THE WALL | let go before the wheel comes off |
+| LET GO LATER: the wall wheel was still slipping | let go only while it grips |
+| LET GO LATER: *n* wheels were still down | let go once only the wall wheel touches |
+| LET GO LATER: rising only *x* m/s | at least 2 m/s up at the release; the light waits for 5 |
+| WRONG ANGLE FOR YOUR SPEED | under 100 km/h: 55-60°; over 105 km/h: 45-50° |
+| HANDS OFF WHILE CLIMBING | no steering while climbing |
+| THE WALL WHEEL LOST GRIP | the climb ended with the wheel slipping |
+| THE ANGLE FELL UNDER 45° | the wheel left the wall with the angle under 47° |
+| THE CLIMB RAN OUT OF SPEED | the wheel left the wall with the angle fine; let go at more speed |
+| REACHED THE TOP, NOT OVER | not enough speed at the top (igntuL let go at 121 km/h) |
+| OVER THE WALL! | |
+
+Braking again on the wall before the car rises cancels the release, as in igntuL's run.
 
 ## Install
 
@@ -38,24 +100,37 @@ happen. It keeps the last 8.
 2. Copy `WallClimbCoach.as` into TMInterface's `Plugins` folder
    (`Documents\TMInterface\Plugins` in a default install).
 3. TMInterface loads every `.as` file in that folder by itself. Settings →
-   Wall Climb Coach has the window toggle and a practice log
-   (`Scripts\wall_climb_coach_log.txt`, one line per attempt).
+   Wall Climb Coach has:
+   - the window toggle;
+   - the window position;
+   - a practice log (`Scripts\wall_climb_coach_log.txt`, one line per attempt).
 
 Runs made with TMInterface are tool-assisted by TMInterface's own rules. This is
 a training aid; never drive record attempts with it loaded.
 
 ## Tested in the real game (2026-12-07)
 
-On the WhiteStick box: TMNF 2.11.26 from Nadeo's installer, with TMInterface 2.2.0 and CoreMod from ModLoader's standalone package (TMInterface and CoreMod enabled in `ModLoader.ini`).
+The tests ran on the WhiteStick box: TMNF 2.11.26 from Nadeo's installer, with TMInterface 2.2.0 and CoreMod from ModLoader's standalone package (TMInterface and CoreMod enabled in `ModLoader.ini`).
 
-- The plugin loaded and ran unchanged.
-- TMInterface played `../inputs/keyboard-climb-pablogd.txt` on A07-Race, and the coach read the same numbers the simulator gives:
-  - impact at 13.34: 53.4°, 269 km/h, 4 wheels down, brake on;
-  - release at 14.65: 57.9°, 95 km/h, rising at 3.0 m/s, gripping, 0 others down;
-  - then **"Reached the top (79.6 m) at 37 km/h but did not get over"**, on two runs in a row.
-- So the keyboard climb also happens in the real game, not only in the simulator.
-- Screenshots and a clip: https://artifacts.internalmeta.com/a/1026918523804856
-- `test/CoachTestDriver.as` (not for players) turns the practice log on, loads the inputs and opens the map. TMInterface's `map` command looks in `Documents\TmForever\Tracks\Challenges\`.
+**v0.2:** TMInterface played five input files on A07-Race. The coach gave the simulator's verdict every time:
+
+| inputs | verdict in the game |
+|---|---|
+| `../inputs/keyboard-climb-pablogd.txt` | REACHED THE TOP, NOT OVER: peak 79.6 m at 37 km/h |
+| same, let go at 15.10 | the light went GET READY, then LET GO; THE CLIMB RAN OUT OF SPEED: peak 77.2 m |
+| same, let go at 14.90 | THE CLIMB RAN OUT OF SPEED: peak 77.7 m |
+| same, turning in 0.1 s late (left at 12.96) | RESTART: TURN IN MORE at the hit (51.3°) |
+| igntuL's TAS | OVER THE WALL!: let go at 123 km/h |
+
+The game test caught a wrong verdict. Version 0.1 blamed the 45° limit whenever the wheel left the wall below the top. In the game, one such try's lowest angle was 56°. The coach now checks the angle when the wheel leaves the wall.
+
+**v0.1:** the same keyboard inputs gave the simulator's impact (13.34: 53.4°, 269 km/h, 4 wheels down, brake on) and release (14.65: 57.9°, 95 km/h, rising 3.0 m/s). The verdict was "reached the top (79.6 m) at 37 km/h but did not get over", on two runs in a row.
+
+How to run the in-game test:
+- `test/CoachTestDriver.as` is not for players.
+- It turns the practice log on and loads its list of input files from `Scripts`, one per run. Each restart (Delete) plays the next file.
+- Remove it after the test. Also turn the practice log off again; TMInterface keeps it in `builtin.txt`.
+- When a TAS input file finishes the track, the game saves the time, the medals and an autosave replay to the local profile. Delete them after the test.
 - TMInterface's folder follows Windows' Documents folder, which can be the one inside OneDrive.
 
 ## How it was checked before that
@@ -63,11 +138,11 @@ On the WhiteStick box: TMNF 2.11.26 from Nadeo's installer, with TMInterface 2.2
 - Compiled with AngelScript 2.39 against stand-ins for every TMInterface API
   it uses, with the names and types from TMInterface's published declarations
   (`tools/tmnf-lift/cpp/asbridge.cpp`).
-- Driven tick by tick with simulated attempts on ForeverValidator's TMNF
-  physics, which reproduces igntuL's video to the hundredth:
-  `tmnf-lift plugin-check`. It gave the same verdict as the Rust coach
-  (`tools/tmnf-lift/src/coach.rs`) on all 2,002 attempts: 1,001 keyboard,
-  1,001 analog.
+- `tmnf-lift plugin-check` drives the plugin tick by tick with simulated
+  attempts on ForeverValidator's TMNF physics, which reproduces igntuL's video
+  to the hundredth.
+  - It gave the same verdict as the Rust coach (`tools/tmnf-lift/src/coach.rs`) on all 2,002 attempts: 1,001 keyboard, 1,001 analog.
+  - `--render-at` prints the window as text at given race times.
 - The Rust coach named a broken rule for every failed attempt among 10,002
   simulated ones.
 - The plugin reads the car's rotation without assuming whether TMInterface's

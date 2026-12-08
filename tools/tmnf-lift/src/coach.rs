@@ -61,6 +61,7 @@ pub enum Verdict {
     AngleSpeedMismatch,
     Steered,
     DriftedOut,
+    RanOutOfSpeed,
     SlippedInClimb,
     TopNoOver,
     Over,
@@ -83,6 +84,7 @@ impl Verdict {
             Verdict::AngleSpeedMismatch => "angle did not match speed at the release (slow: 55-60, fast: 45-50)",
             Verdict::Steered => "steered during the climb",
             Verdict::DriftedOut => "drifted out of the 45 deg limit during the climb",
+            Verdict::RanOutOfSpeed => "the climb ran out of speed (the wheel left the wall, angle fine)",
             Verdict::SlippedInClimb => "the front-left wheel lost grip during the climb",
             Verdict::TopNoOver => "reached the top but did not get over",
             Verdict::Over => "over the wall",
@@ -164,6 +166,19 @@ impl Coach {
                 }
             }
             Phase::Climb => {
+                // braking again before the car rose: back to holding, the next let-go counts
+                if on && brake && !self.prev_brake && self.max_y < 65.5 {
+                    self.release = None;
+                    self.phase = Phase::Slide;
+                    self.steered = false;
+                    self.analog_trim = false;
+                    self.slipped_in_climb = false;
+                    self.lost_wall_y = None;
+                    self.off_wall_ticks = 0;
+                    self.braked_on_wall = true;
+                    self.prev_brake = brake;
+                    return;
+                }
                 if on {
                     self.off_wall_ticks = 0;
                     self.last_angle = wall_angle(s);
@@ -186,10 +201,23 @@ impl Coach {
                         self.phase = Phase::Done;
                     }
                 }
+                // never left the floor: the climb is over a second after the let-go
+                if self.phase == Phase::Climb && self.release.map(|r| t - r.t > 1000).unwrap_or(false) && self.max_y < 65.5 {
+                    self.phase = Phase::Done;
+                }
             }
             Phase::Done => {}
         }
         self.prev_brake = brake;
+    }
+
+    /// Why the wheel left the wall below the top: the angle crossed the 45 deg limit, or not (the climb ran out of speed).
+    fn lost_wall_verdict(&self) -> Verdict {
+        if self.lost_wall_angle < 47.0 {
+            Verdict::DriftedOut
+        } else {
+            Verdict::RanOutOfSpeed
+        }
     }
 
     pub fn verdict(&self) -> Verdict {
@@ -202,7 +230,7 @@ impl Coach {
         }
         if self.max_y >= 70.0 {
             // it climbed, then fell: what ended the climb
-            return if self.steered { Verdict::Steered } else if self.slipped_in_climb { Verdict::SlippedInClimb } else if self.lost_wall_y.is_some() { Verdict::DriftedOut } else { Verdict::Unexplained };
+            return if self.steered { Verdict::Steered } else if self.slipped_in_climb { Verdict::SlippedInClimb } else if self.lost_wall_y.is_some() { self.lost_wall_verdict() } else { Verdict::Unexplained };
         }
         if c.angle < CONTACT_MIN {
             return Verdict::TooShallow;
@@ -240,7 +268,7 @@ impl Coach {
             return Verdict::SlippedInClimb;
         }
         if self.lost_wall_y.is_some() {
-            return Verdict::DriftedOut;
+            return self.lost_wall_verdict();
         }
         Verdict::Unexplained
     }
@@ -265,6 +293,7 @@ impl Coach {
             Verdict::AngleSpeedMismatch => format!("{}: {:.1} deg at {:.0} km/h ({})", v.name(), r.angle, r.kmh, t(r.t)),
             Verdict::Steered | Verdict::SlippedInClimb => format!("{} (peak {:.1} m)", v.name(), self.max_y),
             Verdict::DriftedOut => format!("{}: lost the wall at {:.1} m, angle {:.1}", v.name(), self.lost_wall_y.unwrap_or(0.0), self.lost_wall_angle),
+            Verdict::RanOutOfSpeed => format!("{}: left the wall at {:.1} m, angle {:.1}, peak {:.1} m", v.name(), self.lost_wall_y.unwrap_or(0.0), self.lost_wall_angle, self.max_y),
             Verdict::TopNoOver => format!("{}: {:.1} m at {:.0} km/h", v.name(), self.max_y, self.kmh_at_max),
             Verdict::Over => v.name().to_string(),
             Verdict::Unexplained => format!("{} (peak {:.1} m)", v.name(), self.max_y),

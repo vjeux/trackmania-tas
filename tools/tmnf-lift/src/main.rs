@@ -7,6 +7,7 @@ mod bench;
 mod climb;
 mod coach;
 mod ctrl;
+mod cue;
 mod fv;
 mod hud;
 mod human;
@@ -521,6 +522,7 @@ fn main() {
         "plot" => plot::cmd_plot(&a),
         "study" => study::cmd_study(&a),
         "coach-eval" => study::cmd_coach_eval(&a),
+        "cue-eval" => cue::cmd_cue_eval(&a),
         "plugin-check" => plugin::cmd_plugin_check(&a),
         "box" => tmnfbox::cmd_box(&a),
         "study-report" => study_report::cmd_study_report(&a),
