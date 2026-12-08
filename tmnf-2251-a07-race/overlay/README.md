@@ -2,9 +2,9 @@
 
 A training overlay for A07-Race's wall climb, as a TMInterface plugin. It tells you the one thing to do now and shows every rule of the climb as a light that turns green when you meet it. After each try it names the first thing that went wrong.
 
-<p align="center"><img src="media/coach-run.gif" width="626" alt="The coach during one climb: turn in, hold the brake, let go on the green light, hands off, then the verdict"></p>
+<p align="center"><img src="media/coach-run.webp" width="100%" alt="The game during one climb: the car turns into the wall, sticks, climbs and falls back, while the coach in the top-left corner goes from TURN INTO THE WALL to HOLD THE BRAKE, GET READY, LET GO OF THE BRAKE, HANDS OFF and the verdict"></p>
 
-<p align="center">Recorded in the game (TMNF 2.11.26 with TMInterface 2.2.0). The window is shown at its real size.<br>
+<p align="center">Recorded in the game (TMNF 2.11.26 with TMInterface 2.2.0) at 1080p: the coach sits in the top-left corner while you drive. The see-through car is the game's replay ghost of an earlier run. The pictures below show the window up close.<br>
 Videos: <a href="media/a07-coach-run.mp4">the full clip, 1080p</a> · <a href="media/a07-letgo-slowmo.mp4">the let-go at quarter speed</a></p>
 
 **Download: [WallClimbCoach.zip](https://github.com/vjeux/trackmania-tas/releases/download/wall-climb-coach-v0.2/WallClimbCoach.zip)** (v0.2, [release page](https://github.com/vjeux/trackmania-tas/releases/tag/wall-climb-coach-v0.2))
@@ -75,7 +75,7 @@ TMInterface remembers these between sessions.
 
 Click a picture for the whole screen. The let-go at quarter speed:
 
-<p align="center"><img src="media/letgo-slowmo.gif" width="626" alt="HOLD THE BRAKE, GET READY, LET GO OF THE BRAKE, HANDS OFF at quarter speed"></p>
+<p align="center"><img src="media/letgo-slowmo.webp" width="100%" alt="At quarter speed: the car on the wall while the banner goes HOLD THE BRAKE, GET READY, LET GO OF THE BRAKE, then HANDS OFF, CLIMBING as the car starts up the wall"></p>
 
 **The banner** at the top says what to do now:
 
