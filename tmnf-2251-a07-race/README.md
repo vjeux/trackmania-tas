@@ -173,7 +173,7 @@ enough climb.
   - each rule is a light or a meter that turns green;
   - after the try it names the first rule you broke.
 
-  The LET GO light comes on at 5+ m/s rising; letting go on it climbed in 95 % of the simulated keyboard tries. Tested in the real game: the keyboard climb reaches 79.6 m there too ([screenshots and clip](https://artifacts.internalmeta.com/a/1026918523804856)).
+  The LET GO light comes on at 5+ m/s rising; letting go on it climbed in 95 % of the simulated keyboard tries. Tested in the real game: the keyboard climb reaches 79.6 m there too ([screenshots, clips and how to install it](overlay/README.md)).
 - The simulator reproduces igntuL's YouTube run exactly: checkpoint split 12.36, finish 19.39, and all 24 speedometer readings from 13.38 to 16.94 match.
 
 ## Reproduce

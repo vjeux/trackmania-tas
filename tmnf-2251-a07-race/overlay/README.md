@@ -1,13 +1,81 @@
-# Wall Climb Coach: a training overlay for A07's wall climb (TMInterface plugin)
+# Wall Climb Coach (TMNF, A07-Race)
 
-`WallClimbCoach.as` is a TMInterface plugin for TrackMania Nations/United
-Forever. While you practise A07-Race's wall climb, it tells you the one thing to
-do now. It also shows every rule of the climb as a light that turns green when
-you meet it. After each attempt it names the first rule you broke.
+A training overlay for A07-Race's wall climb, as a TMInterface plugin. It tells you the one thing to do now and shows every rule of the climb as a light that turns green when you meet it. After each try it names the first thing that went wrong.
 
-Screenshots and a clip from the real game: https://artifacts.internalmeta.com/a/1026918523804856
+<p align="center"><img src="media/coach-run.gif" width="626" alt="The coach during one climb: turn in, hold the brake, let go on the green light, hands off, then the verdict"></p>
 
-## What you see
+<p align="center">Recorded in the game (TMNF 2.11.26 with TMInterface 2.2.0). The window is shown at its real size.<br>
+Videos: <a href="media/a07-coach-run.mp4">the full clip, 1080p</a> · <a href="media/a07-letgo-slowmo.mp4">the let-go at quarter speed</a></p>
+
+**Download: [WallClimbCoach.zip](https://github.com/vjeux/trackmania-tas/releases/download/wall-climb-coach-v0.2/WallClimbCoach.zip)** (v0.2, [release page](https://github.com/vjeux/trackmania-tas/releases/tag/wall-climb-coach-v0.2))
+
+## Install
+
+1. **TrackMania Nations Forever** (or United Forever), version 2.11.26. The [official installer](http://files.trackmaniaforever.com/tmnationsforever_setup.exe) already installs that version. On Steam, apply the [Steam TMNF fix](https://steamcommunity.com/sharedfiles/filedetails/?id=448953593) first.
+2. **TMInterface 2**: install [TrackMania ModLoader](https://tomashu.dev/software/tmloader/). In it, install the TMInterface mod, tick it, and press Play. See [TMInterface's install guide](https://donadigo.com/tminterface/installation).
+3. **The coach**: extract `WallClimbCoach.zip` into `Documents\TMInterface\Plugins`. If Windows keeps your Documents in OneDrive, use `OneDrive\Documents\TMInterface\Plugins`.
+   - You get `Plugins\WallClimbCoach\WallClimbCoach.as`.
+   - Keep only one copy of the file in `Plugins`.
+4. **Start the game with TMInterface.**
+   - TMInterface asks you to click **Stay offline**. It turns off online play and marks every replay as invalid for records.
+   - The console says `Wall Climb Coach loaded.` and the coach window appears in the top-left corner.
+   - `` ` `` (the key under Esc) shows and hides the console.
+
+## Use
+
+1. **Open A07-Race** from the White series. If your profile has not unlocked it yet: Play → Browse → Campaigns → Nations → White → A07-Race.
+2. **Drive to the checkpoint** as usual, holding accelerate the whole time. After the checkpoint, the coach wakes up in the corridor beside the wall.
+3. **Do what the banner says:**
+   - **TURN INTO THE WALL**: hit the wall at 53-60° with all four wheels down, braking (down arrow) as the front wheel hits.
+   - **HOLD THE BRAKE**: keep braking. The banner lists what is still missing.
+   - **GET READY...**: everything is green, but the car is not rising fast enough yet.
+   - **LET GO OF THE BRAKE!**: let go of the brake and keep accelerating.
+   - **HANDS OFF, CLIMBING**: no steering until the top.
+4. **Read the verdict.** After the try, the banner names the first rule you broke and how to fix it. Delete restarts the race.
+
+### Watch it first
+
+TMInterface can drive the keyboard line from this repo, so you can see every step light up before you try it yourself:
+
+1. Copy [`inputs/keyboard-climb-pablogd.txt`](../inputs/keyboard-climb-pablogd.txt) into `Documents\TMInterface\Scripts`.
+2. Open the console, type `load keyboard-climb-pablogd.txt`, then press Enter.
+3. Start A07-Race, or press Delete if you are already in it. TMInterface drives, and the coach goes through every step. It ends on REACHED THE TOP, NOT OVER (79.6 m).
+4. Type `unload` to drive yourself again.
+
+### Settings
+
+Open the Settings tab in TMInterface's window, then the Wall Climb Coach page. The same settings work from the console:
+
+| console | what it does |
+|---|---|
+| `set wall_climb_coach_show false` | hides the window (`true` shows it) |
+| `set wall_climb_coach_x 24`, `set wall_climb_coach_y 24` | moves the window (pixels from the top-left corner) |
+| `set wall_climb_coach_save_log true` | keeps a practice log, one line per try, in `Documents\TMInterface\Scripts\wall_climb_coach_log.txt` |
+
+TMInterface remembers these between sessions.
+
+<p align="center"><img src="media/tmi-settings.jpg" width="500" alt="TMInterface's Settings tab with the Wall Climb Coach page"></p>
+
+**This is a training aid.** With TMInterface loaded, runs are tool-assisted under TMInterface's rules. Before a record attempt, untick TMInterface in ModLoader.
+
+## What the window shows
+
+<table>
+<tr><td align="center"><b>Turning in</b></td><td align="center"><b>On the wall</b></td></tr>
+<tr><td><a href="media/frame-turn-in.jpg"><img src="media/ui-turn-in.jpg" alt="TURN INTO THE WALL"></a></td><td><a href="media/frame-hold-the-brake.jpg"><img src="media/ui-hold-the-brake.jpg" alt="HOLD THE BRAKE"></a></td></tr>
+<tr><td align="center"><b>Almost</b></td><td align="center"><b>Now</b></td></tr>
+<tr><td><a href="media/frame-get-ready.jpg"><img src="media/ui-get-ready.jpg" alt="GET READY"></a></td><td><a href="media/frame-let-go.jpg"><img src="media/ui-let-go.jpg" alt="LET GO OF THE BRAKE"></a></td></tr>
+<tr><td align="center"><b>Climbing</b></td><td align="center"><b>At the top</b></td></tr>
+<tr><td><a href="media/frame-climbing.jpg"><img src="media/ui-climbing.jpg" alt="HANDS OFF, CLIMBING"></a></td><td><a href="media/frame-top.jpg"><img src="media/ui-top.jpg" alt="HANDS OFF, CLIMBING at 79.5 m"></a></td></tr>
+<tr><td align="center"><b>Verdict: reached the top</b></td><td align="center"><b>Verdict: let go late, ran out of speed</b></td></tr>
+<tr><td><a href="media/frame-verdict-top.jpg"><img src="media/ui-verdict-top.jpg" alt="REACHED THE TOP, NOT OVER"></a></td><td><a href="media/frame-verdict-ran-out-of-speed.jpg"><img src="media/ui-verdict-ran-out-of-speed.jpg" alt="THE CLIMB RAN OUT OF SPEED"></a></td></tr>
+<tr><td align="center"><b>A bad hit: restart</b></td><td align="center"><b>igntuL's TAS: over the wall</b></td></tr>
+<tr><td><img src="media/ui-restart.jpg" alt="RESTART: TURN IN MORE"></td><td><img src="media/ui-over.jpg" alt="OVER THE WALL!"></td></tr>
+</table>
+
+Click a picture for the whole screen. The let-go at quarter speed:
+
+<p align="center"><img src="media/letgo-slowmo.gif" width="626" alt="HOLD THE BRAKE, GET READY, LET GO OF THE BRAKE, HANDS OFF at quarter speed"></p>
 
 **The banner** at the top says what to do now:
 
@@ -94,23 +162,15 @@ Holding the brake does not stop the climb, because the wall wheel keeps its grip
 
 Braking again on the wall before the car rises cancels the release, as in igntuL's run.
 
-## Install
-
-1. TMInterface 2.x (from the TrackMania ModLoader).
-2. Copy `WallClimbCoach.as` into TMInterface's `Plugins` folder
-   (`Documents\TMInterface\Plugins` in a default install).
-3. TMInterface loads every `.as` file in that folder by itself. Settings →
-   Wall Climb Coach has:
-   - the window toggle;
-   - the window position;
-   - a practice log (`Scripts\wall_climb_coach_log.txt`, one line per attempt).
-
-Runs made with TMInterface are tool-assisted by TMInterface's own rules. This is
-a training aid; never drive record attempts with it loaded.
-
 ## Tested in the real game (2026-12-07)
 
 The tests ran on the WhiteStick box: TMNF 2.11.26 from Nadeo's installer, with TMInterface 2.2.0 and CoreMod from ModLoader's standalone package (TMInterface and CoreMod enabled in `ModLoader.ini`).
+
+**The install and use steps above:**
+- The zip's `Plugins\WallClimbCoach\WallClimbCoach.as` loads (`Wall Climb Coach loaded.`).
+- Its page shows under Settings.
+- `load keyboard-climb-pablogd.txt` typed in the console, then a race start, played the keyboard line to REACHED THE TOP, NOT OVER.
+- `unload` and `set wall_climb_coach_x` worked from the console.
 
 **v0.2:** TMInterface played five input files on A07-Race. The coach gave the simulator's verdict every time:
 
@@ -147,7 +207,8 @@ How to run the in-game test:
   simulated ones.
 - The plugin reads the car's rotation without assuming whether TMInterface's
   matrix fields are axes or rows; it learns this from the first seconds of
-  driving. In the game it found "axes".
+  driving. In the game test (TMInterface 2.2.0) the console logged
+  `rotation layout rows`.
 - The wall position is A07-Race's, and the thresholds come from two lines into
   the wall (igntuL's and pablogd's). Analog-trim climbs like igntuL's are
   covered by fewer rules than keyboard ones.

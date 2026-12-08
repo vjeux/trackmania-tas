@@ -31,7 +31,9 @@ fn powershell(script: &str) -> String {
     let unix = format!("/mnt/c/Users/vjeux/tmnfbox-{}.ps1", std::process::id());
     let win = unix.replace("/mnt/c/", "C:/");
     whitestick(&format!("cat > {unix}"), Some(script.as_bytes()), 60);
-    let out = whitestick(&format!("'{PS}' -NoProfile -ExecutionPolicy Bypass -File '{win}' 2>&1; rm -f '{unix}'"), None, 120);
+    let out = whitestick(&format!("'{PS}' -NoProfile -ExecutionPolicy Bypass -File '{win}' 2>&1"), None, 120);
+    // a call of its own, so the file goes even when the run above hit its timeout
+    whitestick(&format!("rm -f '{unix}'"), None, 30);
     String::from_utf8_lossy(&out).into_owned()
 }
 
@@ -148,7 +150,8 @@ $script:found
         }
         "type" => {
             let text = a.req("text").replace('\'', "''");
-            print!("{}", powershell(&format!("{USER32}{}Add-Type -AssemblyName System.Windows.Forms\n[System.Windows.Forms.SendKeys]::SendWait('{text}')\nWrite-Output 'typed'\n", focus_block())));
+            let focus = if a.has("no-focus") { String::new() } else { focus_block() };
+            print!("{}", powershell(&format!("{USER32}{focus}Add-Type -AssemblyName System.Windows.Forms\n[System.Windows.Forms.SendKeys]::SendWait('{text}')\nWrite-Output 'typed'\n")));
         }
         "launch" => {
             let out = whitestick(&format!("cd {GAME_DIR} && (nohup ./TmForever.exe > /home/vjeux/a07tmnf/tmforever.out 2>&1 &) ; sleep 3; /mnt/c/Windows/System32/tasklist.exe /FI \"IMAGENAME eq TmForever.exe\" /NH; true"), None, 60);
