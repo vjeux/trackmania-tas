@@ -32,8 +32,6 @@ mod rdcensus;
 mod render;
 mod shootset;
 
-use std::sync::OnceLock;
-static ADDR: OnceLock<String> = OnceLock::new();
 /// How long `setup` waits for the track editor after EditMap. 120 s was the
 /// hardcoded figure and it is right for the maps this pipeline grew up on; a
 /// 25 000-item tiny map on a busy box can take longer, and the caller that
@@ -2027,6 +2025,12 @@ fn launch(timeout_s: u64, force: bool) -> i32 {
     // two renders and paid the whole 12 s over again. It is checked where it
     // actually applies: immediately before EditMap, in setup().
     if !force && plugin_up() {
+        // A game this call did not start must still be the install tmdrive
+        // resolves (2026-12-09); one from another install is refused, never killed.
+        if let Err(e) = tmdrive::install::check_adopted(&tmdrive::Host::detect()) {
+            eprintln!("[0.0s] {e}");
+            return 1;
+        }
         println!("[0.0s] game already up -- not restarting");
         return 0;
     }
@@ -2120,6 +2124,15 @@ fn launch(timeout_s: u64, force: bool) -> i32 {
         }
         if up {
             println!("[{:.1}s] plugin up", el(&t0));
+            // THE GAME THAT CAME UP MUST BE THE RESOLVED INSTALL (2026-12-09): a
+            // wrong one this launch started is killed by its pid alone.
+            match lock::with(|l| tmdrive::ops::assert_launched_install(l).map_err(|e| e.to_string())) {
+                Ok(i) => println!("[{:.1}s] running from {} (version {})", el(&t0), i.exe_win, i.version),
+                Err(e) => {
+                    eprintln!("[{:.1}s] {e}", el(&t0));
+                    return 1;
+                }
+            }
             // AND THE TITLE MUST BE READY. EditMap on a not-ready
             // ManiaTitleControlScriptAPI returns without error and loads
             // nothing -- the failure that reads as "the map did not open".
