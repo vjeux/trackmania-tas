@@ -26,6 +26,11 @@ use crate::{drive_c, system32, Error, GameLock, Result};
 /// Steam is the survivor because Steam MANAGES it (`StateFlags 4`,
 /// `BytesToDownload 0`: installed, current, silent). The Ubisoft copy was
 /// unmanaged and sat behind an "Update available" modal that blocked launches.
+///
+/// 2026-12-09: the Ubisoft copy came back on its own (2026-12-07), so this is
+/// now the DEFAULT target of install resolution rather than a claim that no
+/// other copy exists: [`crate::install`] checks this exe before a launch and
+/// the running game's exe after it. `TMDRIVE_GAME_EXE` names another target.
 pub const GAME_EXE_WIN: &str =
     "C:\\Program Files (x86)\\Steam\\steamapps\\common\\Trackmania\\Trackmania.exe";
 
@@ -42,11 +47,6 @@ pub const STEAM_APP_ID: &str = "2225070";
 
 /// The game directory, as a WSL-visible path.
 pub const GAME_DIR_UNIX: &str = "/mnt/c/Program Files (x86)/Steam/steamapps/common/Trackmania";
-
-/// Install locations that must NOT exist: a second copy here is the exact
-/// condition that caused the 2026-09-23 version split.
-pub const FORBIDDEN_INSTALL_DIRS: &[&str] =
-    &["/mnt/c/Program Files (x86)/Ubisoft/Ubisoft Game Launcher/games/Trackmania"];
 
 /// Every process name the game runs under.
 pub const GAME_IMAGES: &[&str] = &["Trackmania.exe", "TmForever.exe"];
@@ -91,9 +91,25 @@ fn openplanet_ready(host: &crate::Host) -> Option<bool> {
 /// A stalled login is RETRIED, because the game it produces dies minutes later
 /// for no visible reason.
 pub fn launch(lock: &GameLock, timeout_s: u64) -> Result<u32> {
-    crate::assert_single_install(&lock.host)?;
+    let install = crate::install::resolve_install(&lock.host)?;
+    eprintln!("tmdrive: driving {}", install.summary());
 
     if let Some(pid) = crate::game_pid(&lock.host) {
+        // A game this call did not start: it must be the resolved install's,
+        // and it is never killed for being another's.
+        match crate::install::running_check(&lock.host, &install, pid) {
+            crate::install::Running::Other(p) => {
+                return Err(Error::Op(format!(
+                    "a Trackmania from another install is running (pid {pid}, {p}). tmdrive \
+                     drives {} and will neither adopt nor kill a game it did not start.",
+                    install.exe_win
+                )))
+            }
+            crate::install::Running::Unknown => eprintln!(
+                "tmdrive: cannot read the running game's executable (pid {pid}); adopting it unverified"
+            ),
+            crate::install::Running::Ours => {}
+        }
         if openplanet_ready(&lock.host) != Some(false) {
             lock.bind_game(pid)?;
             return Ok(pid);
@@ -112,9 +128,11 @@ pub fn launch(lock: &GameLock, timeout_s: u64) -> Result<u32> {
             ))
             .map_err(Error::Op)?;
 
-        match launch_settle(lock, timeout_s.min(240), attempt) {
+        match launch_settle(lock, &install, timeout_s.min(240), attempt) {
             Ok(pid) => return Ok(pid),
-            Err(e) => {
+            // The wrong install came up: relaunching would start it again.
+            Err(Settle::Fatal(e)) => return Err(e),
+            Err(Settle::Retry(e)) => {
                 last = e;
                 eprintln!("tmdrive: launch attempt {attempt} failed: {last}");
                 let _ = kill_with_launcher(lock);
@@ -125,6 +143,14 @@ pub fn launch(lock: &GameLock, timeout_s: u64) -> Result<u32> {
     Err(Error::Op(format!("the game would not start after 3 attempts: {last}")))
 }
 
+/// How a launch attempt ended, when it did not end with a usable game.
+enum Settle {
+    /// Worth another attempt (no process, a stalled Openplanet login).
+    Retry(String),
+    /// Not worth one: the game that came up is not the resolved install's.
+    Fatal(Error),
+}
+
 fn wait_gone(lock: &GameLock, secs: u64) {
     let deadline = crate::now_s() + secs;
     while crate::game_pid(&lock.host).is_some() && crate::now_s() < deadline {
@@ -132,8 +158,14 @@ fn wait_gone(lock: &GameLock, secs: u64) {
     }
 }
 
-/// Wait for a stable pid, then for Openplanet to finish starting.
-fn launch_settle(lock: &GameLock, timeout_s: u64, attempt: u32) -> std::result::Result<u32, String> {
+/// Wait for a stable pid, check it is the resolved install's, then wait for
+/// Openplanet to finish starting.
+fn launch_settle(
+    lock: &GameLock,
+    install: &crate::install::Install,
+    timeout_s: u64,
+    attempt: u32,
+) -> std::result::Result<u32, Settle> {
     let deadline = crate::now_s() + timeout_s;
     let mut stable_pid: Option<u32> = None;
     let mut stable_hits = 0;
@@ -159,11 +191,16 @@ fn launch_settle(lock: &GameLock, timeout_s: u64, attempt: u32) -> std::result::
             }
         }
         if crate::now_s() >= deadline {
-            return Err(format!("no game process settled within {timeout_s}s"));
+            return Err(Settle::Retry(format!("no game process settled within {timeout_s}s")));
         }
         std::thread::sleep(std::time::Duration::from_secs(2));
         lock.renew();
     };
+
+    // THE GAME THAT CAME UP MUST BE THE INSTALL WE NAMED (2026-12-09). This
+    // launch started it, so a wrong one is ours to stop — by its pid, nothing
+    // else.
+    verify_started(lock, install, pid).map_err(Settle::Fatal)?;
 
     // The process exists. Now: did Openplanet finish starting, or is it stuck
     // on the Nadeo login? A stalled one renders fine and then exits minutes
@@ -174,19 +211,48 @@ fn launch_settle(lock: &GameLock, timeout_s: u64, attempt: u32) -> std::result::
                 if attempt > 1 {
                     eprintln!("tmdrive: launch attempt {attempt} succeeded");
                 }
-                lock.bind_game(pid).map_err(|e| e.to_string())?;
+                lock.bind_game(pid).map_err(|e| Settle::Retry(e.to_string()))?;
                 return Ok(pid);
             }
             _ => {
                 if crate::game_pid(&lock.host).is_none() {
-                    return Err("the game exited during startup".into());
+                    return Err(Settle::Retry("the game exited during startup".into()));
                 }
             }
         }
         std::thread::sleep(std::time::Duration::from_secs(2));
         lock.renew();
     }
-    Err("Openplanet stalled during startup (the Nadeo login never completed)".into())
+    Err(Settle::Retry("Openplanet stalled during startup (the Nadeo login never completed)".into()))
+}
+
+/// The game `pid`, which the caller's launch started, must run from
+/// `install`'s executable. When it does not — or when its path cannot be read,
+/// so it cannot be vouched for — it is killed by that pid alone and the launch
+/// fails.
+fn verify_started(lock: &GameLock, install: &crate::install::Install, pid: u32) -> Result<()> {
+    match crate::install::running_check(&lock.host, install, pid) {
+        crate::install::Running::Ours => {
+            eprintln!("tmdrive: the running game (pid {pid}) is {}", install.exe_win);
+            Ok(())
+        }
+        crate::install::Running::Other(p) => {
+            kill_pid(lock, pid)?;
+            Err(Error::Op(format!(
+                "the launch started the WRONG install: pid {pid} runs {p}, not {}. Killed that \
+                 pid (only it) and stopped; another launch would start it again.",
+                install.exe_win
+            )))
+        }
+        crate::install::Running::Unknown => {
+            kill_pid(lock, pid)?;
+            Err(Error::Op(format!(
+                "cannot read the executable of the game this launch started (pid {pid}), so it \
+                 cannot be checked against {}. Killed that pid (only it) and stopped.",
+                install.exe_win
+            )))
+        }
+    }
 }
 
 /// Start the game through Steam, and return immediately.
@@ -199,12 +265,36 @@ fn launch_settle(lock: &GameLock, timeout_s: u64, attempt: u32) -> std::result::
 /// to sort out entitlement, which it does by showing a modal that silently
 /// prevents the game from starting.
 pub fn launch_via_steam(lock: &GameLock) -> Result<()> {
-    crate::assert_single_install(&lock.host)?;
+    let install = crate::install::resolve_install(&lock.host)?;
+    eprintln!("tmdrive: driving {}", install.summary());
     lock.host
         .read_cmd(&format!(
             "{}/Windows/explorer.exe 'steam://rungameid/{STEAM_APP_ID}' >/dev/null 2>&1 || true",
             drive_c()
         ))
+        .map_err(Error::Op)?;
+    lock.renew();
+    Ok(())
+}
+
+/// For callers with their own settle loop (`shootctl launch`): once the game
+/// their [`launch_via_steam`] started is up, check it runs from the resolved
+/// install. A wrong (or unreadable) one is killed by its pid alone and this
+/// fails. Returns the install it checked against.
+pub fn assert_launched_install(lock: &GameLock) -> Result<crate::install::Install> {
+    let install = crate::install::resolve_install(&lock.host)?;
+    let Some(pid) = crate::game_pid(&lock.host) else {
+        return Err(Error::Op("no game process to check after the launch".into()));
+    };
+    verify_started(lock, &install, pid)?;
+    Ok(install)
+}
+
+/// Kill ONE process by its pid: the only kill used on a game this code has
+/// shown it started.
+pub fn kill_pid(lock: &GameLock, pid: u32) -> Result<()> {
+    lock.host
+        .read_cmd(&format!("{} /F /PID {pid} >/dev/null 2>&1; true", system32("taskkill.exe")))
         .map_err(Error::Op)?;
     lock.renew();
     Ok(())

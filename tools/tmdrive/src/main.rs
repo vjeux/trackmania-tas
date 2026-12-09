@@ -15,6 +15,8 @@ fn usage() -> ! {
 READ-ONLY
   status                        who holds the game, and whether it is reclaimable
   wait [--timeout S]            block until the box is free (default 600)
+  install                       the game install a launch drives (path, version),
+                                and any other install on disk (reported, not driven)
 
 HOLDS THE LOCK
   run --purpose P -- CMD...     hold the box for the whole of CMD (use this for
@@ -28,6 +30,14 @@ HOLDS THE LOCK
 
 Every lock-taking subcommand accepts --purpose 'what for' (shown to a blocked
 driver) and --wait S (wait for a busy box instead of failing).
+
+WHICH INSTALL (default: the Steam copy that steam://rungameid starts)
+  --game-exe 'C:\...\Trackmania.exe'   drive another install (= TMDRIVE_GAME_EXE)
+  --strict-single-install              refuse while any other install is on disk
+                                       (= TMDRIVE_STRICT_SINGLE_INSTALL=1, the old rule)
+A launch checks the exe exists and has a version, and that the game which comes
+up runs from it; a wrong one it started is killed by pid. `run` passes both
+settings to CMD's tools through the environment.
 
 Identity comes from TM_SESSION (or AGENTCLOUD_SESSION_ID) and TM_SESSION_TITLE,
 so a blocked driver can see who holds the box and message that session.
@@ -63,9 +73,9 @@ extern "C" fn on_signal(sig: libc::c_int) {
 
 fn install_forwarding_signal_handler() {
     unsafe {
-        libc::signal(libc::SIGTERM, on_signal as libc::sighandler_t);
-        libc::signal(libc::SIGINT, on_signal as libc::sighandler_t);
-        libc::signal(libc::SIGHUP, on_signal as libc::sighandler_t);
+        libc::signal(libc::SIGTERM, on_signal as *const () as libc::sighandler_t);
+        libc::signal(libc::SIGINT, on_signal as *const () as libc::sighandler_t);
+        libc::signal(libc::SIGHUP, on_signal as *const () as libc::sighandler_t);
     }
 }
 
@@ -74,10 +84,35 @@ fn main() {
     if args.is_empty() {
         usage();
     }
+    // The install flags, read only from tmdrive's own arguments (never from a
+    // `run` command after `--`), and set in the environment so the library and
+    // every tool `run` starts resolve the same install.
+    let own = &args[..args.iter().position(|a| a == "--").unwrap_or(args.len())];
+    if let Some(exe) = flag(own, "--game-exe") {
+        std::env::set_var(tmdrive::install::GAME_EXE_ENV, exe);
+    }
+    if own.iter().any(|a| a == "--strict-single-install") {
+        std::env::set_var(tmdrive::install::STRICT_ENV, "1");
+    }
     let host = Host::detect();
     let purpose = flag(&args, "--purpose").unwrap_or_else(|| format!("tmdrive {}", args[0]));
 
     let code = match args[0].as_str() {
+        "install" => match tmdrive::install::resolve_install(&host) {
+            Ok(i) => {
+                println!("drives  {}", i.exe_win);
+                println!("version {}", i.version);
+                for o in &i.others {
+                    println!("other   {o}  (on disk, not driven)");
+                }
+                0
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                1
+            }
+        },
+
         "status" | "holder" => match holder(&host) {
             Ok(None) => {
                 println!("FREE");

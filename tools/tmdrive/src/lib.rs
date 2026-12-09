@@ -62,6 +62,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 pub mod host;
+pub mod install;
 pub mod ops;
 pub mod plugin;
 
@@ -246,32 +247,8 @@ pub fn system32(exe: &str) -> String {
     format!("{}/Windows/System32/{}", drive_c(), exe)
 }
 
-
-/// Refuse to drive a box that has grown a second game install.
-///
-/// Cheap (one `test -e` per location) and called before every launch: a
-/// duplicate install is silent, and silence is what made it cost a day. See
-/// [`ops::GAME_EXE_WIN`] for the history.
-pub fn assert_single_install(host: &Host) -> Result<()> {
-    let checks: Vec<String> = ops::FORBIDDEN_INSTALL_DIRS
-        .iter()
-        .map(|d| format!("test -e '{d}/Trackmania.exe' && echo '{d}'"))
-        .collect();
-    if let Ok(found) = host.read_cmd(&format!("{{ {} ; }} 2>/dev/null || true", checks.join("; "))) {
-        let found: Vec<&str> = found.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
-        if !found.is_empty() {
-            return Err(Error::Op(format!(
-                "TWO GAME INSTALLS. A second Trackmania lives at:\n  {}\n\
-                 Each install carries its own Openplanet, they drift apart, and whichever tool \
-                 launches decides which one you get — that is the 2026-09-23 failure (50 s \
-                 startup scans, every plugin broken). Remove the extra copy, or update \
-                 tmdrive::ops::GAME_EXE_WIN if the canonical install genuinely moved.",
-                found.join("\n  ")
-            )));
-        }
-    }
-    Ok(())
-}
+// The one-copy-only guard (`assert_single_install`, 2026-09-23) became
+// install resolution on 2026-12-09: see [`install`] for why and what it checks.
 
 /// A map path the GAME can resolve, or a refusal.
 ///
