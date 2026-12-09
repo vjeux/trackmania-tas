@@ -267,6 +267,40 @@ fn bake_one(g: &MyGame, map_wsl: &str, quality: u32, load_timeout: Duration, com
                 std::thread::sleep(Duration::from_millis(3000));
             }
         }
+        // BAKE_RUN_DRIVE_MS=N (with BAKE_RUN_FRAMES=DIR, 2026-12-09, the first multilap map): after the static
+        // frames, the accelerator held N ms (`shootctl key UP --hold-ms N`) while BAKE_RUN_DRIVE_SHOTS (default
+        // 4) frames are taken, DIR/<stem>-drive-<k>.png — the car leaving the start (a multilap map: over its
+        // start/finish line) with the race HUD (timer, checkpoints, laps) in the picture. The start check's
+        // car position is the one read BEFORE the drive; the drive's distance is logged.
+        if let (Ok(dir), Some(ms)) = (std::env::var("BAKE_RUN_FRAMES"), std::env::var("BAKE_RUN_DRIVE_MS").ok().and_then(|v| v.parse::<u64>().ok()).filter(|v| *v > 0)) {
+            let n: u64 = std::env::var("BAKE_RUN_DRIVE_SHOTS").ok().and_then(|v| v.parse().ok()).unwrap_or(4).max(1);
+            let _ = std::fs::create_dir_all(&dir);
+            let p0 = car_xyz(&get(shootctl, car_route(), 15));
+            let key = Command::new(shootctl).arg("key").arg("UP").arg("--hold-ms").arg(ms.to_string()).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn();
+            let t0 = Instant::now();
+            for k in 0..n {
+                // spread over the hold, the first a little after the key goes down
+                let at = Duration::from_millis(ms * (k + 1) / (n + 1));
+                if let Some(rest) = at.checked_sub(t0.elapsed()) {
+                    std::thread::sleep(rest);
+                }
+                let file = format!("{dir}/{stem}-drive-{k}.png");
+                let win = file.strip_prefix("/mnt/c/").map(|r| format!("C:\\{}", r.replace('/', "\\"))).unwrap_or(file.clone());
+                let ok = Command::new("/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe").args(["-ExecutionPolicy", "Bypass", "-File", "C:\\Users\\vjeux\\shotdpi.ps1", &win]).stdin(std::process::Stdio::null()).output().map(|o| o.status.success()).unwrap_or(false);
+                println!("  {name}: drive frame {k} at {:.1} s {} ({file})", t0.elapsed().as_secs_f64(), if ok { "taken" } else { "FAILED" });
+            }
+            let held = match key {
+                Ok(c) => c.wait_with_output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string() + String::from_utf8_lossy(&o.stderr).trim()).unwrap_or_else(|e| e.to_string()),
+                Err(e) => format!("shootctl key: {e}"),
+            };
+            std::thread::sleep(Duration::from_millis(500));
+            let p1 = car_xyz(&get(shootctl, car_route(), 15));
+            let d = |a: &str, b: &str| -> Option<f32> {
+                let (va, vb): (Vec<f32>, Vec<f32>) = (a.split_whitespace().filter_map(|x| x.parse().ok()).collect(), b.split_whitespace().filter_map(|x| x.parse().ok()).collect());
+                (va.len() == 3 && vb.len() == 3).then(|| ((va[0] - vb[0]).powi(2) + (va[1] - vb[1]).powi(2) + (va[2] - vb[2]).powi(2)).sqrt())
+            };
+            println!("  {name}: drive {ms} ms ({held}): car [{p0}] -> [{p1}], {} m", d(&p0, &p1).map(|v| format!("{v:.1}")).unwrap_or_else(|| "?".into()));
+        }
         let _ = std::fs::remove_file(&game_copy);
         // the car is read: no trip back to the menu (the client dies on the way out of a map —
         // the harness's crash, Nov 2026, the original maps too — and the next launch then hangs
@@ -746,6 +780,14 @@ pub fn lightmap_run(args: &[String]) -> Result<(), String> {
         if let Some(v) = f("--reverse-ms") {
             bake_env.push(("BAKE_RUN_REVERSE_MS".into(), v));
         }
+        // --drive-ms N [--drive-shots K] (with --frames): the accelerator held N ms after the static frames,
+        // K frames during the drive (bake_one's BAKE_RUN_DRIVE_MS)
+        if let Some(v) = f("--drive-ms") {
+            bake_env.push(("BAKE_RUN_DRIVE_MS".into(), v));
+        }
+        if let Some(v) = f("--drive-shots") {
+            bake_env.push(("BAKE_RUN_DRIVE_SHOTS".into(), v));
+        }
         // --tmdrive-wait S: `tmdrive run --wait S` — a box another session holds is waited for up to
         // S seconds, then the group fails as BOX BUSY (tmdrive's exit 75) instead of hanging
         let tmdrive_wait = f("--tmdrive-wait");
@@ -808,18 +850,20 @@ pub fn lightmap_run(args: &[String]) -> Result<(), String> {
                 }
                 None => ("-".into(), "FAILED no report row".into(), "-".into(), "-".into()),
             };
-            // the start check against the SHIPPED map's Spawn placement
+            // the start check against the SHIPPED map's start placement
             let start = if !startcheck {
                 "-".to_string()
             } else {
                 let nums: Vec<f32> = car.split_whitespace().filter_map(|x| x.parse().ok()).collect();
                 let sm = tmmaps::map::MapFile::load(Path::new(shipped));
-                // the Spawn: an ITEM's position (the tiny/giant builds), else a START BLOCK's cell
+                // the start: an ITEM's position (the tiny/giant builds), else a START BLOCK's cell
                 // centre (a block-built map — Hugo's STT Center maps, 2026-10-02: RoadTechStart /
-                // PlatformTechStart in a 32 m cell, the car on the block's top: y = 8·cy + ground + 2)
-                let spawn: Option<([f32; 3], f32)> = sm.items.iter().find(|it| it.waypoint_tag.as_deref() == Some("Spawn")).map(|sp| (sp.pos, tolerance)).or_else(|| {
+                // PlatformTechStart in a 32 m cell, the car on the block's top: y = 8·cy + ground + 2).
+                // The start is the Spawn — or, on a MULTILAP map (no Spawn), the StartFinish line the car
+                // starts on (`map::START_TAGS`; BTC 2026 - 05's RoadDirtMultilap, 2026-12-09)
+                let spawn: Option<([f32; 3], f32)> = sm.start_item().map(|sp| (sp.pos, tolerance)).or_else(|| {
                     let coll = sm.body_collections().map(|c| c[0].1).unwrap_or(26);
-                    sm.blocks.iter().find(|b| b.waypoint_tag.as_deref() == Some("Spawn")).map(|b| match b.free_pos {
+                    sm.start_block().map(|b| match b.free_pos {
                         Some(p) => ([p[0] + 16.0, p[1] + 2.0, p[2] + 16.0], tolerance.max(24.0)),
                         None => {
                             let (cx, cy, cz) = b.coords();
@@ -827,12 +871,13 @@ pub fn lightmap_run(args: &[String]) -> Result<(), String> {
                         }
                     })
                 });
+                let what = sm.start_tag().unwrap_or("Spawn");
                 match (nums.len() == 3, spawn) {
                     (true, Some((sp, tol))) => {
                         let d = ((nums[0] - sp[0]).powi(2) + (nums[1] - sp[1]).powi(2) + (nums[2] - sp[2]).powi(2)).sqrt();
-                        if d <= tol { format!("PASS {d:.1} m") } else { failed += 1; format!("FAIL {d:.1} m from the Spawn (tolerance {tol})") }
+                        if d <= tol { format!("PASS {d:.1} m") } else { failed += 1; format!("FAIL {d:.1} m from the {what} (tolerance {tol})") }
                     }
-                    (true, None) => { failed += 1; "FAIL no Spawn placement".to_string() }
+                    (true, None) => { failed += 1; "FAIL no start placement (Spawn / StartFinish)".to_string() }
                     (false, _) => { failed += 1; format!("FAIL no car ({car})") }
                 }
             };

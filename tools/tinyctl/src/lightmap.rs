@@ -153,10 +153,10 @@ pub fn reduced_copy_n(map: &Path, out: &Path, reduced_out: &Path, drop_av: bool,
         .map(|(i, _)| i)
         .collect();
     let kept: Vec<usize> = if max_items > 0 && kept.len() > max_items {
-        // thin evenly, the Spawn kept whatever happens (the editor wants a start)
+        // thin evenly, the start (the Spawn, or a multilap map's StartFinish) kept whatever happens (the editor wants a start)
         let step = kept.len() as f64 / max_items as f64;
         let mut thin: Vec<usize> = (0..max_items).map(|j| kept[(j as f64 * step) as usize]).collect();
-        if let Some(sp) = m.items.iter().position(|it| it.waypoint_tag.as_deref() == Some("Spawn")) {
+        if let Some(sp) = m.start_item().map(|it| it.index) {
             if !thin.contains(&sp) {
                 thin.push(sp);
                 thin.sort_unstable();

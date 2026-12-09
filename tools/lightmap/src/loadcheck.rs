@@ -158,9 +158,11 @@ pub fn check(path: &str, word17_max: u32) -> LoadCheck {
     lc.n_items = mf.items.len();
     lc.grid = mf.size[0] as i64 * mf.size[2] as i64;
     lc.binds = mp.binds.len();
-    let n_spawn = mf.items.iter().filter(|it| it.waypoint_tag.as_deref() == Some("Spawn")).count();
-    let start_block = mf.blocks.iter().find(|b| b.waypoint_tag.as_deref() == Some("Spawn") || b.name.contains("Start")).map(|b| b.name.clone());
-    lc.start = if n_spawn > 0 { format!("item Spawn ×{n_spawn}") } else if let Some(b) = start_block { format!("block {b}") } else { "NONE".to_string() };
+    // the start: the Spawn, or a multilap map's StartFinish (`tmmaps::map::START_TAGS`, 2026-12-09)
+    let start_tag = mf.start_tag().unwrap_or("Spawn");
+    let n_spawn = mf.items.iter().filter(|it| it.waypoint_tag.as_deref() == Some(start_tag)).count();
+    let start_block = mf.blocks.iter().find(|b| b.waypoint_tag.as_deref() == Some(start_tag) || b.name.contains("Start") || b.name.contains("Multilap")).map(|b| b.name.clone());
+    lc.start = if n_spawn > 0 { format!("item {start_tag} ×{n_spawn}") } else if let Some(b) = start_block { format!("block {b}") } else { "NONE".to_string() };
     let max_obj = mp.binds.iter().map(|b| (b.obj_group_idx / 4) as u64).max();
     lc.max_obj = max_obj;
     // the game's object list at load (docs/formats/map-lightmap.md §2 + the 42-oracle census): a Stadium map numbers its objects from

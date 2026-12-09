@@ -870,8 +870,9 @@ fn playload_manifest(args: &[String], cells: &[Cell]) -> Result<(), String> {
         let ours = wdir.join("ours.Map.Gbx");
         if !ours.exists() { skipped.push(format!("{} (not banked)", c.name)); continue; }
         let src = tmmaps::map::MapFile::load(&c.source);
-        let n_spawn = src.items.iter().filter(|it| it.waypoint_tag.as_deref() == Some("Spawn")).count();
-        if n_spawn == 0 { skipped.push(format!("{} (no Spawn item: {} blocks, {} items)", c.name, src.blocks.len(), src.items.len())); continue; }
+        // a start ITEM to spawn on: the Spawn, or a multilap map's StartFinish (`tmmaps::map::START_TAGS`)
+        let n_spawn = src.start_item().map(|it| src.items.iter().filter(|x| x.waypoint_tag == it.waypoint_tag).count()).unwrap_or(0);
+        if n_spawn == 0 { skipped.push(format!("{} (no Spawn/StartFinish item: {} blocks, {} items)", c.name, src.blocks.len(), src.items.len())); continue; }
         let bytes = std::fs::read(&ours).map_err(|e| format!("{}: {e}", ours.display()))?;
         let md5 = md5_hex(&bytes);
         let banked = std::fs::read_to_string(wdir.join("md5.txt")).unwrap_or_default();

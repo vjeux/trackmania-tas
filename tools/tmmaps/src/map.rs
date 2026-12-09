@@ -117,7 +117,11 @@ pub struct BlockRec {
     pub coord_off: usize,
     pub flags: u32,
     pub waypoint_tag: Option<String>,
-    /// `prs`: a FREE block ignores its cell bytes entirely. Its position lives
+    /// The waypoint node's ORDER (CGameWaypointSpecialProperty): 0 for a plain start / checkpoint /
+    /// finish; the GROUP number of a `LinkedCheckpoint` (the checkpoints of one group count as one —
+    /// take any of them). Was read and dropped until 2026-12-09 (multilap support: a converted
+    /// linked-checkpoint BLOCK came out as order 0).
+    pub waypoint_order: u32,
     /// as six f32 (Vec3 position, Vec3 pitch/yaw/roll) in chunk `0x0304305F`,
     /// one entry per free block in block order. `free_off` is the absolute
     /// body offset of this block's entry, when it is free.
@@ -242,6 +246,34 @@ pub struct Waypoint {
     pub yaw: Option<f32>,
     /// Grid-block direction 0..3. `None` for item-carried waypoints.
     pub dir: Option<u8>,
+    /// The waypoint node's order (a LinkedCheckpoint's group; 0 otherwise).
+    pub order: u32,
+}
+
+/// The waypoint tags a race STARTS at, in order of precedence: the start ("Spawn"), else — a MULTILAP
+/// map has no Spawn — its start/finish line ("StartFinish": the RoadDirtMultilap block of BTC 2026 -
+/// 05 "Darude Sandworm", 2026-12-09). Every "where does the car start" lookup goes through these.
+pub const START_TAGS: [&str; 2] = ["Spawn", "StartFinish"];
+/// The tags a race can FINISH at: the finish ("Goal"), or the multilap start/finish line.
+pub const FINISH_TAGS: [&str; 2] = ["Goal", "StartFinish"];
+
+impl MapFile {
+    /// The tag the race starts at in this map (`START_TAGS` order) and whether a BLOCK carries it —
+    /// `None` when the map has neither a Spawn nor a StartFinish.
+    pub fn start_tag(&self) -> Option<&'static str> {
+        START_TAGS.into_iter().find(|t| self.items.iter().any(|it| it.waypoint_tag.as_deref() == Some(*t)) || self.blocks.iter().any(|b| b.waypoint_tag.as_deref() == Some(*t)))
+    }
+    /// The start ITEM: the first item tagged Spawn, else (a multilap map) the first tagged StartFinish —
+    /// but never a StartFinish item when a Spawn BLOCK exists (that map starts at the block).
+    pub fn start_item(&self) -> Option<&ItemRec> {
+        let tag = self.start_tag()?;
+        self.items.iter().find(|it| it.waypoint_tag.as_deref() == Some(tag))
+    }
+    /// The start BLOCK, by the same precedence as `start_item`.
+    pub fn start_block(&self) -> Option<&BlockRec> {
+        let tag = self.start_tag()?;
+        self.blocks.iter().find(|b| b.waypoint_tag.as_deref() == Some(tag))
+    }
 }
 
 impl std::fmt::Display for Waypoint {
@@ -259,7 +291,11 @@ impl std::fmt::Display for Waypoint {
             f,
             "<{}#{} {} tag={} cell={:?} pos={} dir={:?}>",
             k, self.index, self.name, self.tag, self.coords, pos, self.dir
-        )
+        )?;
+        if self.order != 0 {
+            write!(f, " order={}", self.order)?;
+        }
+        Ok(())
     }
 }
 
@@ -779,6 +815,7 @@ impl MapFile {
                 pos: b.free_pos,
                 yaw: Some(yaw),
                 dir: Some(b.dir),
+                order: b.waypoint_order,
             });
         }
         for it in &self.items {
@@ -795,6 +832,7 @@ impl MapFile {
                 pos: Some(it.pos),
                 yaw: Some(it.yaw),
                 dir: None,
+                order: it.waypoint_order,
             });
         }
         out
@@ -1899,6 +1937,7 @@ fn parse_blocks(
                 coord_off,
                 flags,
                 waypoint_tag: None,
+                waypoint_order: 0,
                 free_off: None,
                 free_pos: None,
                 free_rot: None,
@@ -1910,8 +1949,9 @@ fn parse_blocks(
             read_node_ref(&mut r, seen_nodes); // skin
         }
         let mut tag = None;
+        let mut waypoint_order = 0u32;
         if flags & 0x100000 != 0 {
-            tag = read_node_ref(&mut r, seen_nodes);
+            (tag, waypoint_order) = read_node_ref_wp(&mut r, seen_nodes);
         }
         blocks.push(BlockRec {
             index: blocks.len(),
@@ -1922,6 +1962,7 @@ fn parse_blocks(
             coord_off,
             flags,
             waypoint_tag: tag,
+            waypoint_order,
             free_off: None,
             free_pos: None,
             free_rot: None,
@@ -1975,8 +2016,9 @@ fn parse_baked(
             read_node_ref(&mut r, seen_nodes);
         }
         let mut tag = None;
+        let mut waypoint_order = 0u32;
         if flags & 0x100000 != 0 {
-            tag = read_node_ref(&mut r, seen_nodes);
+            (tag, waypoint_order) = read_node_ref_wp(&mut r, seen_nodes);
         }
         baked.push(BlockRec {
             index: baked.len(),
@@ -1987,6 +2029,7 @@ fn parse_baked(
             coord_off,
             flags,
             waypoint_tag: tag,
+            waypoint_order,
             free_off: None,
             free_pos: None,
             free_rot: None,
@@ -2026,9 +2069,14 @@ fn plausible_blocks(body: &[u8], h: usize) -> bool {
 /// the first time its index appears. Returns the waypoint tag when the node is
 /// a CGameWaypointSpecialProperty.
 fn read_node_ref(r: &mut Reader, seen: &mut std::collections::HashSet<u32>) -> Option<String> {
+    read_node_ref_wp(r, seen).0
+}
+
+/// `read_node_ref` with the waypoint node's ORDER too (0 when the node is no waypoint, absent, or a backref).
+fn read_node_ref_wp(r: &mut Reader, seen: &mut std::collections::HashSet<u32>) -> (Option<String>, u32) {
     let idx = r.u32();
     if idx == 0xFFFF_FFFF {
-        return None;
+        return (None, 0);
     }
     let fresh = seen.insert(idx);
     if std::env::var("TMMAPS_DEBUG_NODES").is_ok() {
@@ -2040,15 +2088,15 @@ fn read_node_ref(r: &mut Reader, seen: &mut std::collections::HashSet<u32>) -> O
         );
     }
     if !fresh {
-        return None; // already-written node, only the index is stored
+        return (None, 0); // already-written node, only the index is stored
     }
     let class = r.u32();
     if class == WAYPOINT_CLASS {
-        return read_waypoint_node(r).0;
+        return read_waypoint_node(r);
     }
     if class == 0x03059000 {
         read_skin_node(r);
-        return None;
+        return (None, 0);
     }
     // any other inline node would need its own reader
     panic!("unhandled inline node class 0x{:08X} at {}", class, r.o - 4);

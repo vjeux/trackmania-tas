@@ -455,16 +455,10 @@ pub fn cmd(args: &[String]) {
         let c = |v: f32| ((v / 32.0).floor() as i64 + 1).clamp(0, 255) as u8;
         [c(it.pos[0]), (((it.pos[1] - ground()) / 8.0).floor() as i64).clamp(0, 255) as u8, c(it.pos[2])]
     };
-    // The source anchor is the Spawn: a start block's cell corner, or (the
-    // Stadium maps 15/20/25: GateStart items) the start item's position.
-    let spawns = source.waypoints();
-    let source_anchor = match spawns.iter().find(|w| w.kind == crate::map::Kind::Block && w.tag == "Spawn") {
-        Some(w) => block_pos(&source.blocks[w.index]),
-        None => {
-            let w = spawns.iter().find(|w| w.kind == crate::map::Kind::Item && w.tag == "Spawn").expect("map needs a Spawn (block or item)");
-            source.items[w.index].pos
-        }
-    };
+    // The source anchor is the start: a start block's cell corner, or (the Stadium maps 15/20/25:
+    // GateStart items) the start item's position; a MULTILAP map (no Spawn) starts at its StartFinish
+    // block or item (`tiles::spawn_anchor`, the one rule; BTC 2026 - 05, 2026-12-09).
+    let source_anchor = tiles::spawn_anchor(&source).expect("map needs a start: a Spawn or a StartFinish waypoint (block or item)");
     // Default target anchor: the start keeps its x,z and the sea surface
     // stays where it is, so y' = 7 + (y - 7) * scale. Summer 01: spawn 1584,16,784 -> 1584,11.5,784.
     let collection = source.items.first().map(|it| it.collection_raw).unwrap_or(26);
@@ -964,7 +958,7 @@ pub fn cmd(args: &[String]) {
             yaw: rot[0],
             frame: Some((rot, [0.0, 0.0, 0.0])),
             scale: scale / map.model_scale,
-            tag: b.waypoint_tag.clone(), order: 0,
+            tag: b.waypoint_tag.clone(), order: b.waypoint_order,
             color: colors.block(b.index),
         });
         let (placed, skipped) = push_veget(&mut specs, &mapping, &map.model, pos, rot[0], colors.block(b.index), mapping.skip_block_trees.get(&b.index));
@@ -1177,8 +1171,9 @@ pub fn cmd(args: &[String]) {
         prefab_trees += placed;
         cleared_trees += skipped;
     }
-    assert!(specs.iter().any(|s| s.tag.as_deref() == Some("Spawn")));
-    assert!(specs.iter().any(|s| s.tag.as_deref() == Some("Goal")));
+    // the start and the finish survive (a multilap map: one StartFinish item is both)
+    assert!(specs.iter().any(|s| s.tag.as_deref().map(|t| crate::map::START_TAGS.contains(&t)).unwrap_or(false)), "the converted map has no start (Spawn / StartFinish) placement");
+    assert!(specs.iter().any(|s| s.tag.as_deref().map(|t| crate::map::FINISH_TAGS.contains(&t)).unwrap_or(false)), "the converted map has no finish (Goal / StartFinish) placement");
     // (The engine's START is a fixed item slot per map — a validation record
     // names the start waypoint by index, see collhash — not the last non-Goal
     // record: the record-order rule of 2026-09-07 was refuted within the hour.)
@@ -1673,6 +1668,10 @@ pub fn cmd(args: &[String]) {
         let got = &check.items[i];
         assert_eq!(got.model, s.model, "item#{i} model");
         assert_eq!(got.waypoint_tag, s.tag, "item#{i} waypoint tag");
+        // the waypoint ORDER too: a LinkedCheckpoint's group number (multilap maps, 2026-12-09)
+        if s.tag.is_some() {
+            assert_eq!(got.waypoint_order, s.order, "item#{i} waypoint order");
+        }
         assert!(
             (0..3).all(|k| (got.pos[k] - s.pos[k]).abs() < 0.001),
             "item#{i} position"

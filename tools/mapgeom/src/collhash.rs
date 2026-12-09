@@ -325,7 +325,8 @@ pub fn summary_with(m: &tmmaps::map::MapFile, by_name: bool) -> Summary {
             ph.f32q(it.scale, 1.0e-6);
             let tag = it.waypoint_tag.as_deref().unwrap_or("");
             ph.str(tag);
-            if tag == "Spawn" {
+            // the start waypoint's index: the Spawn, or — a multilap map, no Spawn — the first StartFinish
+            if tag == "Spawn" || (tag == "StartFinish" && spawn_index.is_none() && !m.items.iter().any(|x| x.waypoint_tag.as_deref() == Some("Spawn"))) {
                 spawn_index = Some(i);
             }
         }

@@ -29,13 +29,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let outdir = PathBuf::from(f("--outdir").unwrap_or_else(|| "/tmp/tiny3".into()));
     let tol: f32 = f("--tolerance").and_then(|v| v.parse().ok()).unwrap_or(12.0);
 
-    // The map's own Spawn placement.
+    // The map's own start placement: the Spawn, or a multilap map's StartFinish (`map::START_TAGS`).
     let m = tmmaps::map::MapFile::load(&map);
-    let spawn = m
-        .items
-        .iter()
-        .find(|it| it.waypoint_tag.as_deref() == Some("Spawn"))
-        .ok_or("this map has no placement tagged Spawn")?;
+    let spawn = m.start_item().ok_or("this map has no placement tagged Spawn or StartFinish")?;
     let sp = spawn.pos;
     println!("{}: Spawn placement i{} {} at [{:.2}, {:.2}, {:.2}]", map.display(), spawn.index, spawn.model, sp[0], sp[1], sp[2]);
 

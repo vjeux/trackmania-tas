@@ -255,6 +255,58 @@ pub fn attr_pub(xml: &str, tag: &str, name: &str) -> Option<String> {
     attr(xml, tag, name)
 }
 
+/// A map's LAP fields, from all three places the game keeps them (2026-12-09, the first multilap map of
+/// the Altered BIG Cup sync — BTC 2026 - 05 "Darude Sandworm", a RoadDirtMultilap start/finish):
+/// the header chunk 0x03043002 (v13+: isLapRace at +25, nbCheckpoints at +49, nbLaps at +53), the body
+/// chunk 0x03043018 (isLapRace u32, nbLaps u32) and the header XML's `nblaps`. A conversion must carry
+/// every one of them unchanged (`same_laps`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Laps {
+    pub header_lap_race: Option<bool>,
+    pub header_laps: Option<u32>,
+    pub header_checkpoints: Option<u32>,
+    pub body_lap_race: Option<bool>,
+    pub body_laps: Option<u32>,
+    pub xml_laps: Option<String>,
+}
+
+impl Laps {
+    /// "lap race yes · 1 lap(s)" style, every source shown when they disagree.
+    pub fn describe(&self) -> String {
+        let yn = |b: Option<bool>| b.map(|b| if b { "yes" } else { "no" }).unwrap_or("-");
+        let n = |v: Option<u32>| v.map(|v| v.to_string()).unwrap_or_else(|| "-".into());
+        format!("lap race {} (body {})  laps {} (body {}, xml {})  checkpoints {}", yn(self.header_lap_race), yn(self.body_lap_race), n(self.header_laps), n(self.body_laps), self.xml_laps.clone().unwrap_or_else(|| "-".into()), n(self.header_checkpoints))
+    }
+    /// The fields a conversion must keep: lap race + lap count everywhere (the checkpoint count of the
+    /// header is the game's own bookkeeping and is left out).
+    pub fn same_laps(&self, other: &Laps) -> bool {
+        self.header_lap_race == other.header_lap_race && self.header_laps == other.header_laps && self.body_lap_race == other.body_lap_race && self.body_laps == other.body_laps && self.xml_laps == other.xml_laps
+    }
+}
+
+pub fn laps(path: &str) -> Result<Laps, String> {
+    let g = Gbx::load(std::path::Path::new(path)).map_err(|e| format!("{path}: {e}"))?;
+    let chunks = user_chunks(&g.user_data).unwrap_or_default();
+    let u32_at = |d: &[u8], o: usize| d.get(o..o + 4).map(|b| u32::from_le_bytes(b.try_into().unwrap()));
+    let (mut header_lap_race, mut header_laps, mut header_checkpoints) = (None, None, None);
+    if let Some(c) = chunks.iter().find(|c| c.id == 0x0304_3002) {
+        if c.data.first().copied().unwrap_or(0) >= 13 {
+            header_lap_race = u32_at(&c.data, 25).map(|v| v != 0);
+            header_checkpoints = u32_at(&c.data, 49);
+            header_laps = u32_at(&c.data, 53);
+        }
+    }
+    let (mut body_lap_race, mut body_laps) = (None, None);
+    if let Some(&(_, _, payload, size)) = crate::gbx::all_skip_chunks(&g.body).iter().find(|(cid, ..)| *cid == 0x0304_3018) {
+        if size >= 8 {
+            body_lap_race = u32_at(&g.body, payload).map(|v| v != 0);
+            body_laps = u32_at(&g.body, payload + 4);
+        }
+    }
+    let xml = header_xml(&chunks).unwrap_or_default();
+    Ok(Laps { header_lap_race, header_laps, header_checkpoints, body_lap_race, body_laps, xml_laps: attr(&xml, "desc", "nblaps") })
+}
+
 pub fn read(path: &str) -> Result<MapHeader, String> {
     let g = Gbx::load(std::path::Path::new(path)).map_err(|e| format!("{path}: {e}"))?;
     let bytes = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
@@ -525,6 +577,9 @@ pub fn cmd(args: &[String]) {
             "  desc        envir {}  mood {}  maptype {}  mapstyle {}  validated {}  nblocks(declared) {}",
             h.envir, h.mood, h.maptype, h.mapstyle, h.validated, h.nblocks_declared
         );
+        if let Ok(l) = laps(&h.path) {
+            println!("  laps        {}", l.describe());
+        }
         println!(
             "  body        blocks {} unbaked + {} baked  items {} ({} distinct models)",
             h.blocks_u, h.blocks_b, h.items, h.models

@@ -97,6 +97,11 @@ struct Config {
     plugin: String,
     frame_at_ms: String,
     frame_shots: String,
+    /// `drive_ms`: after the static frames each start check holds the accelerator this long and takes
+    /// `drive_shots` frames on the way (0 = no drive) — the car leaving the start, over a multilap map's
+    /// start/finish line, with the race HUD in the frame (2026-12-09)
+    drive_ms: String,
+    drive_shots: String,
 }
 
 fn load_config(path: &Path) -> Result<Config, String> {
@@ -150,6 +155,8 @@ fn load_config(path: &Path) -> Result<Config, String> {
         plugin: get("plugin", crate::nadeo::QUARANTINE_PLUGIN),
         frame_at_ms: get("frame_at_ms", "8000"),
         frame_shots: get("frame_shots", "2"),
+        drive_ms: get("drive_ms", "0"),
+        drive_shots: get("drive_shots", "3"),
     })
 }
 
@@ -255,6 +262,7 @@ struct Job {
     start: String,
     start_row: String,
     census: String,
+    laps: String,
     filetime: String,
     bytes: u64,
     md5: String,
@@ -773,7 +781,7 @@ fn work(ctx: &Ctx) -> Result<i32, String> {
             }
         }
         if ok {
-            for (k, val) in [("src_timestamp", src.timestamp.clone()), ("src_md5", src.md5.clone()), ("name", j.name.clone()), ("status", "live".into()), ("file", j.lit.display().to_string()), ("bytes", j.bytes.to_string()), ("md5", j.md5.clone()), ("lightmap", j.lightmap.clone()), ("start", j.start.clone()), ("census", j.census.clone()), ("filetime", j.filetime.clone()), ("publish", j.publish.clone()), ("map_id", j.map_id.clone()), ("run", ctx.stamp.clone()), ("note", j.why.clone())] {
+            for (k, val) in [("src_timestamp", src.timestamp.clone()), ("src_md5", src.md5.clone()), ("name", j.name.clone()), ("status", "live".into()), ("file", j.lit.display().to_string()), ("bytes", j.bytes.to_string()), ("md5", j.md5.clone()), ("lightmap", j.lightmap.clone()), ("start", j.start.clone()), ("census", j.census.clone()), ("laps", j.laps.clone()), ("filetime", j.filetime.clone()), ("publish", j.publish.clone()), ("map_id", j.map_id.clone()), ("run", ctx.stamp.clone()), ("note", j.why.clone())] {
                 r.insert(k.into(), val);
             }
         } else {
@@ -786,7 +794,7 @@ fn work(ctx: &Ctx) -> Result<i32, String> {
         state.push(r);
     }
     state.sort_by(|a, b| (a.get("idx"), a.get("variant")).cmp(&(b.get("idx"), b.get("variant"))));
-    write_tsv(&state_path, &["idx", "src_uid", "src_name", "src_timestamp", "src_md5", "variant", "uid", "name", "status", "file", "bytes", "md5", "lightmap", "start", "census", "filetime", "publish", "map_id", "run", "note", "last_failure"], &state)?;
+    write_tsv(&state_path, &["idx", "src_uid", "src_name", "src_timestamp", "src_md5", "variant", "uid", "name", "status", "file", "bytes", "md5", "lightmap", "start", "census", "laps", "filetime", "publish", "map_id", "run", "note", "last_failure"], &state)?;
     let summary = summarize(ctx, &srcs, &camps, &finals, &jobs, &state);
     let _ = std::fs::write(ctx.p("state/last-run.txt"), &summary);
     let _ = std::fs::write(ctx.run.join("summary.txt"), &summary);
@@ -911,7 +919,7 @@ fn build_all(ctx: &Ctx, srcs: &[Src], jobs: &mut [Job]) {
             let note = row.get("note").cloned().unwrap_or_default();
             if !jobs[i].shipped.exists() || note.starts_with("FAILED") {
                 fail(&mut jobs[i], format!("build: {}", if note.is_empty() { "no output file (see the build log)".into() } else { note.clone() }));
-            } else if note.contains("DOES NOT FIT") || note.contains("ITEM-CHECK FAILED") || note.contains("TIMES CHANGED") {
+            } else if note.contains("DOES NOT FIT") || note.contains("ITEM-CHECK FAILED") || note.contains("TIMES CHANGED") || note.contains("LAPS CHANGED") {
                 fail(&mut jobs[i], format!("build gate: {note}"));
             } else {
                 ctx.log(&format!("{nn} {}: built {} ({} B)", v.tag, jobs[i].shipped.display(), std::fs::metadata(&jobs[i].shipped).map(|m| m.len()).unwrap_or(0)));
@@ -1054,10 +1062,32 @@ fn gate_all(ctx: &Ctx, srcs: &[Src], jobs: &mut [Job]) {
             fail(j, format!("genealogy census {why}"));
             continue;
         }
+        // THE LAPS GATE (2026-12-09, the first multilap map): lap race + lap count, in the header chunk,
+        // the body chunk and the XML, equal to the source's; and the race's start and finish exist (a
+        // multilap map: one StartFinish placement is both)
+        match (tmmaps::header::laps(&srcs[j.src].file.display().to_string()), tmmaps::header::laps(&j.lit.display().to_string())) {
+            (Ok(a), Ok(b)) if a.same_laps(&b) => j.laps = b.describe(),
+            (Ok(a), Ok(b)) => {
+                fail(j, format!("LAPS CHANGED: source {} vs ours {}", a.describe(), b.describe()));
+                continue;
+            }
+            (Err(e), _) | (_, Err(e)) => {
+                fail(j, format!("laps unreadable: {}", one_line(&e)));
+                continue;
+            }
+        }
+        {
+            let m = tmmaps::map::MapFile::load(&j.lit);
+            let has = |tags: &[&str]| m.items.iter().any(|it| it.waypoint_tag.as_deref().map(|t| tags.contains(&t)).unwrap_or(false)) || m.blocks.iter().any(|b| b.waypoint_tag.as_deref().map(|t| tags.contains(&t)).unwrap_or(false));
+            if !has(&tmmaps::map::START_TAGS) || !has(&tmmaps::map::FINISH_TAGS) {
+                fail(j, "no start (Spawn/StartFinish) or no finish (Goal/StartFinish) placement in the lit file".into());
+                continue;
+            }
+        }
         j.md5 = md5_file(&j.lit);
         j.name = tmmaps::header::read(&j.lit.display().to_string()).map(|h| h.name).unwrap_or_default();
         let _ = std::fs::write(j.lit.with_extension("src-md5"), &srcs[j.src].md5);
-        ctx.log(&format!("{nn} {tag}: gates ok — {} B ≤ cap, filetime EQUAL, census ok, md5 {}", j.bytes, j.md5));
+        ctx.log(&format!("{nn} {tag}: gates ok — {} B ≤ cap, filetime EQUAL, census ok, laps as the source ({}), md5 {}", j.bytes, j.laps, j.md5));
     }
 }
 
@@ -1087,7 +1117,10 @@ fn check_all(ctx: &Ctx, srcs: &[Src], jobs: &mut [Job]) -> Result<(), String> {
         std::fs::write(&manifest, rows.join("\n") + "\n").map_err(|e| format!("{}: {e}", manifest.display()))?;
         let report = ctx.run.join(format!("check-{}.tsv", v.tag));
         let frames_win = format!("{FRAMES_WIN_ROOT}/{}", ctx.stamp);
-        let a = sv(&["--manifest", &manifest.display().to_string(), "--check-only", "--tolerance", &v.tolerance, "--group", &ctx.cfg.group.to_string(), "--report", &report.display().to_string(), "--wsx", "local", "--box-tinyctl", &ctx.exe, "--box-tmdrive", &ctx.cfg.tmdrive, "--stage-plugin", &ctx.cfg.plugin, "--shootctl", &ctx.cfg.shootctl, "--tmdrive-wait", &ctx.cfg.box_wait_s.to_string(), "--load-wait", &ctx.cfg.load_wait, "--frames", &frames_win, "--frame-at-ms", &ctx.cfg.frame_at_ms, "--frame-shots", &ctx.cfg.frame_shots, "--purpose", &format!("Altered BIG Cup sync {}: {} start checks (play-loads)", ctx.stamp, v.tag)]);
+        let mut a = sv(&["--manifest", &manifest.display().to_string(), "--check-only", "--tolerance", &v.tolerance, "--group", &ctx.cfg.group.to_string(), "--report", &report.display().to_string(), "--wsx", "local", "--box-tinyctl", &ctx.exe, "--box-tmdrive", &ctx.cfg.tmdrive, "--stage-plugin", &ctx.cfg.plugin, "--shootctl", &ctx.cfg.shootctl, "--tmdrive-wait", &ctx.cfg.box_wait_s.to_string(), "--load-wait", &ctx.cfg.load_wait, "--frames", &frames_win, "--frame-at-ms", &ctx.cfg.frame_at_ms, "--frame-shots", &ctx.cfg.frame_shots, "--purpose", &format!("Altered BIG Cup sync {}: {} start checks (play-loads)", ctx.stamp, v.tag)]);
+        if ctx.cfg.drive_ms.parse::<u64>().map(|v| v > 0).unwrap_or(false) {
+            a.extend(sv(&["--drive-ms", &ctx.cfg.drive_ms, "--drive-shots", &ctx.cfg.drive_shots]));
+        }
         ctx.log(&format!("start checks {}: {} map(s) (a real play-load each, frames to {frames_win})", v.tag, todo.len()));
         if let Err(e) = crate::bakerun::lightmap_run(&a) {
             ctx.log(&format!("start checks {}: {}", v.tag, one_line(&e)));

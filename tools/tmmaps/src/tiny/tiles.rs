@@ -546,16 +546,21 @@ pub fn shared_cells_cmd(args: &[String]) {
 }
 
 
-/// The tiny-map anchor `tmmaps tiny` scales about: the Spawn block's cell
-/// centre (or the start item's position), x/z kept — the same rule as
-/// `tiny::source_anchor` (kept in step by hand; the pond census needs it
-/// without running a conversion).
+/// The tiny-map anchor `tmmaps tiny` scales about: the start block's cell centre (or the start item's
+/// position), x/z kept. The start is the Spawn — or, on a MULTILAP map (no Spawn), the StartFinish line
+/// (`map::START_TAGS`; BTC 2026 - 05's RoadDirtMultilap, 2026-12-09). `tiny::cmd` takes its anchor from
+/// here too, so the conversion and the pond census can never disagree.
 pub fn spawn_anchor(source: &MapFile) -> Option<[f32; 3]> {
     let spawns = source.waypoints();
-    if let Some(w) = spawns.iter().find(|w| w.kind == crate::map::Kind::Block && w.tag == "Spawn") {
-        return Some(super::block_pos(&source.blocks[w.index]));
+    for tag in crate::map::START_TAGS {
+        if let Some(w) = spawns.iter().find(|w| w.kind == crate::map::Kind::Block && w.tag == tag) {
+            return Some(super::block_pos(&source.blocks[w.index]));
+        }
+        if let Some(w) = spawns.iter().find(|w| w.kind == crate::map::Kind::Item && w.tag == tag) {
+            return Some(source.items[w.index].pos);
+        }
     }
-    spawns.iter().find(|w| w.kind == crate::map::Kind::Item && w.tag == "Spawn").map(|w| source.items[w.index].pos)
+    None
 }
 
 /// The Sea cells whose TINY footprint has nothing under it: the tiny map keeps

@@ -62,10 +62,11 @@ pub fn block_pos(m: &MapFile, b: &tmmaps::map::BlockRec) -> [f32; 3] {
 /// about the collection's fixed plane.
 pub fn default_anchor(m: &MapFile, scale: f32) -> Option<([f32; 3], [f32; 3])> {
     let wps = m.waypoints();
-    let src = match wps.iter().find(|w| w.kind == Kind::Block && w.tag == "Spawn") {
-        Some(w) => block_pos(m, &m.blocks[w.index]),
-        None => m.items[wps.iter().find(|w| w.kind == Kind::Item && w.tag == "Spawn")?.index].pos,
-    };
+    // the start: the Spawn, or a multilap map's StartFinish (`map::START_TAGS`, tmmaps tiny's own order)
+    let src = tmmaps::map::START_TAGS.into_iter().find_map(|tag| match wps.iter().find(|w| w.kind == Kind::Block && w.tag == tag) {
+        Some(w) => Some(block_pos(m, &m.blocks[w.index])),
+        None => wps.iter().find(|w| w.kind == Kind::Item && w.tag == tag).map(|w| m.items[w.index].pos),
+    })?;
     let plane = tmmaps::tiny::fixed_plane(collection_of(m));
     Some((src, [src[0], plane + (src[1] - plane) * scale, src[2]]))
 }

@@ -617,7 +617,8 @@ fn one(args: &[String]) -> Result<Done, String> {
     let s0 = g.samples.first().ok_or("the ghost has no samples — nothing to render")?;
     println!("{}: {} samples, race time {time}, checkpoints at {}", ghost.display(), g.samples.len(), g.checkpoints_ms.iter().map(|c| format!("{:.3}", *c as f64 / 1000.0)).collect::<Vec<_>>().join(" "));
     let mut m = tmmaps::map::MapFile::load(&map);
-    let spawn = m.items.iter().find(|it| it.waypoint_tag.as_deref() == Some("Spawn")).ok_or_else(|| format!("{}: no placement tagged Spawn", map.display()))?;
+    // the start placement: the Spawn, or a multilap map's StartFinish (`map::START_TAGS`)
+    let spawn = m.start_item().ok_or_else(|| format!("{}: no placement tagged Spawn or StartFinish", map.display()))?;
     let (dx, dz) = start_centre(spawn.yaw);
     let want = [spawn.pos[0] + dx, spawn.pos[1], spawn.pos[2] + dz];
     // the block-centre model (a block-derived start) or the placement itself (a

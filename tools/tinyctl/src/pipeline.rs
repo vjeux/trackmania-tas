@@ -292,6 +292,13 @@ pub fn cmd(args: &[String]) -> Result<(), String> {
         if thdr.authortime != want(&hdr.authortime) || thdr.gold != want(&hdr.gold) || thdr.silver != want(&hdr.silver) || thdr.bronze != want(&hdr.bronze) {
             note.push_str(&format!("TIMES CHANGED ({} {} {} {} -> {} {} {} {}); ", hdr.authortime, hdr.gold, hdr.silver, hdr.bronze, thdr.authortime, thdr.gold, thdr.silver, thdr.bronze));
         }
+        // the lap fields (lap race + lap count: header, body, XML) must come through untouched — a
+        // multilap source stays a multilap map with its lap count (2026-12-09)
+        match (tmmaps::header::laps(&src.display().to_string()), tmmaps::header::laps(&tiny.display().to_string())) {
+            (Ok(a), Ok(b)) if !a.same_laps(&b) => note.push_str(&format!("LAPS CHANGED ({} -> {}); ", a.describe(), b.describe())),
+            (Ok(a), Ok(_)) if a.header_lap_race == Some(true) => note.push_str(&format!("multilap: {}; ", a.describe())),
+            _ => {}
+        }
         // the item-check gate (the format rules over the library, both packs) runs
         // here for every map — a build that is not published today still has to
         // pass it (the giant campaigns: built and banked first, published later)
