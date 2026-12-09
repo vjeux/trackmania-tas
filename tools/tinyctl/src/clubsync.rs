@@ -282,6 +282,11 @@ struct Ctx {
     only_variants: Option<BTreeSet<String>>,
     dry_run: bool,
     no_publish: bool,
+    /// When this run's own synthetic input last ended: a start check's DRIVE presses the accelerator with
+    /// keybd_event, which resets the box's last-input clock exactly like a person would — without this the
+    /// idle gate waited 300 s after every drive for "a person at the PC" that was us (2026-12-09). Input no
+    /// newer than this instant is ours; anything after it is a person's.
+    own_input: std::cell::Cell<Option<Instant>>,
 }
 
 impl Ctx {
@@ -417,7 +422,7 @@ fn worker(args: &[String], root: &Path) -> i32 {
         }
         Ok(cfg) => {
             let split = |k: &str| f(k).map(|v| v.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect::<BTreeSet<_>>());
-            let ctx = Ctx { cfg, root: root.to_path_buf(), run: run.clone(), stamp: st, exe: std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_else(|_| "tinyctl".into()), only: split("--only").map(|s| s.into_iter().map(|n| format!("{:02}", n.parse::<usize>().unwrap_or(0))).collect()), only_variants: split("--variants"), dry_run: tmmaps::cli::has(args, "--dry-run"), no_publish: tmmaps::cli::has(args, "--no-publish") };
+            let ctx = Ctx { cfg, root: root.to_path_buf(), run: run.clone(), stamp: st, exe: std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_else(|_| "tinyctl".into()), only: split("--only").map(|s| s.into_iter().map(|n| format!("{:02}", n.parse::<usize>().unwrap_or(0))).collect()), only_variants: split("--variants"), dry_run: tmmaps::cli::has(args, "--dry-run"), no_publish: tmmaps::cli::has(args, "--no-publish"), own_input: std::cell::Cell::new(None) };
             match work(&ctx) {
                 Ok(c) => c,
                 Err(e) if e.starts_with("BUSY") => {
@@ -477,7 +482,10 @@ fn box_reasons(ctx: &Ctx) -> Vec<String> {
                 why.push(format!("a person's app has a window: {}", c.windows.iter().map(|(p, t)| format!("{p} ({t})")).collect::<Vec<_>>().join(", ")));
             }
             if let Some(idle) = c.idle_secs {
-                if idle < ctx.cfg.idle_secs {
+                // our own drive's keypresses are not a person: input no newer than the end of our last
+                // check phase (idle age ≥ the time since then, 3 s of slack) is discounted
+                let ours = ctx.own_input.get().map(|t| idle + 3.0 >= t.elapsed().as_secs_f64()).unwrap_or(false);
+                if idle < ctx.cfg.idle_secs && !ours {
                     why.push(format!("input on the box {idle:.0} s ago (a person at the PC; {:.0} s of quiet wanted)", ctx.cfg.idle_secs));
                 }
             }
@@ -1124,6 +1132,10 @@ fn check_all(ctx: &Ctx, srcs: &[Src], jobs: &mut [Job]) -> Result<(), String> {
         ctx.log(&format!("start checks {}: {} map(s) (a real play-load each, frames to {frames_win})", v.tag, todo.len()));
         if let Err(e) = crate::bakerun::lightmap_run(&a) {
             ctx.log(&format!("start checks {}: {}", v.tag, one_line(&e)));
+        }
+        if ctx.cfg.drive_ms.parse::<u64>().map(|v| v > 0).unwrap_or(false) {
+            // the drives' keypresses end with this phase: the idle gate discounts input up to now
+            ctx.own_input.set(Some(Instant::now()));
         }
         let text = std::fs::read_to_string(&report).unwrap_or_default();
         for &i in &todo {
