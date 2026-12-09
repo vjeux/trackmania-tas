@@ -706,6 +706,12 @@ fn work(ctx: &Ctx) -> Result<i32, String> {
             let row = state.iter().find(|r| r.get("uid") == Some(&uid));
             let why = if !live {
                 Some("new".to_string())
+            } else if row.map(|r| r.get("md5").map(|m| m.is_empty()).unwrap_or(true)).unwrap_or(true) {
+                // live, but this tool holds no record of it: an earlier run stopped between the upload and the
+                // state write (20261209-172540, a Nadeo 502 in the playlist step). Without the record a later
+                // source update would go unseen and the summary has nothing to show — so the map goes through
+                // again: its lit file and start check are reused by md5, the upload updates the same record.
+                Some("live but unrecorded (an earlier run stopped before its state write)".to_string())
             } else {
                 match row.and_then(|r| r.get("src_timestamp")).filter(|t| !t.is_empty() && t.as_str() != "-") {
                     Some(ts) if *ts != src.timestamp => Some(format!("source updated ({ts} → {})", src.timestamp)),
@@ -744,32 +750,54 @@ fn work(ctx: &Ctx) -> Result<i32, String> {
     } else {
         publish_all(ctx, &srcs, &camps, &mut jobs)?;
     }
-    // the playlists in source order, verified
-    let tok2 = ensure_tokens(ctx)?;
-    let auth_live = format!("Authorization: {}", tok2.live);
+    // the playlists in source order, verified. A failure here (a token, a Nadeo answer) no longer aborts the
+    // run before its state write: the variant's maps are marked with the reason, and the next run re-checks
+    // (20261209-172540: a 502 here left three uploaded maps with no record)
+    let tok2 = ensure_tokens(ctx);
+    let auth_live = tok2.as_ref().map(|t| format!("Authorization: {}", t.live)).unwrap_or_default();
     let mut finals: Vec<Vec<String>> = Vec::new();
+    let mut playlist_err: Vec<Option<String>> = vec![None; cfg.variants.len()];
     for (vi, v) in cfg.variants.iter().enumerate() {
         if camps[vi].is_empty() {
             finals.push(Vec::new());
             continue;
         }
-        let cur = crate::nadeo::campaign_playlist(&auth_live, &cfg.club, &camps[vi])?;
-        let order: Vec<String> = srcs.iter().filter_map(|s| v.expected_uid(&s.uid)).filter(|u| cur.contains(u)).collect();
-        let mut desired = order.clone();
-        desired.extend(cur.iter().filter(|u| !order.contains(u)).cloned());
-        let before: BTreeSet<&String> = cur.iter().collect();
-        let after: BTreeSet<&String> = desired.iter().collect();
-        if desired != cur && after.is_superset(&before) && desired.len() >= cur.len() {
-            crate::nadeo::campaign_set(&auth_live, &cfg.club, &camps[vi], &v.campaign, &desired)?;
-            ctx.log(&format!("campaign {}: playlist reordered to the source order ({} maps)", v.campaign, desired.len()));
+        let step = || -> Result<Vec<String>, String> {
+            if let Err(e) = &tok2 {
+                return Err(format!("tokens: {e}"));
+            }
+            let cur = crate::nadeo::campaign_playlist(&auth_live, &cfg.club, &camps[vi])?;
+            let order: Vec<String> = srcs.iter().filter_map(|s| v.expected_uid(&s.uid)).filter(|u| cur.contains(u)).collect();
+            let mut desired = order.clone();
+            desired.extend(cur.iter().filter(|u| !order.contains(u)).cloned());
+            let before: BTreeSet<&String> = cur.iter().collect();
+            let after: BTreeSet<&String> = desired.iter().collect();
+            if desired != cur && after.is_superset(&before) && desired.len() >= cur.len() {
+                crate::nadeo::campaign_set(&auth_live, &cfg.club, &camps[vi], &v.campaign, &desired)?;
+                ctx.log(&format!("campaign {}: playlist reordered to the source order ({} maps)", v.campaign, desired.len()));
+            }
+            crate::nadeo::campaign_playlist(&auth_live, &cfg.club, &camps[vi])
+        };
+        match step() {
+            Ok(fin) => {
+                if fin.len() < playlists[vi].len() {
+                    ctx.log(&format!("WARNING: campaign {} has {} maps, fewer than the {} at the start of the run", v.campaign, fin.len(), playlists[vi].len()));
+                }
+                finals.push(fin);
+            }
+            Err(e) => {
+                ctx.log(&format!("campaign {}: playlist step FAILED: {}", v.campaign, one_line(&e)));
+                playlist_err[vi] = Some(one_line(&e));
+                finals.push(Vec::new());
+            }
         }
-        let fin = crate::nadeo::campaign_playlist(&auth_live, &cfg.club, &camps[vi])?;
-        if fin.len() < playlists[vi].len() {
-            ctx.log(&format!("WARNING: campaign {} has {} maps, fewer than the {} at the start of the run", v.campaign, fin.len(), playlists[vi].len()));
-        }
-        finals.push(fin);
     }
     for j in jobs.iter_mut() {
+        if j.fail.is_none() {
+            if let Some(e) = &playlist_err[j.v] {
+                j.fail = Some(format!("uploaded ({}) but the playlist could not be verified: {e} — rerun", j.publish));
+            }
+        }
         if j.fail.is_none() && !finals[j.v].contains(&j.uid) {
             j.fail = Some(format!("uploaded but NOT in the campaign playlist ({})", j.publish));
         }
