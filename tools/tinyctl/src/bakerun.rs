@@ -99,9 +99,13 @@ impl MyGame {
         // THAT pid only — never a sweep of every game pid (a human's game started during the
         // wait is not ours to close; the no-kill rule of 2026-10-02)
         let mut our_pid: Option<u32> = None;
+        let mut pid_seen: Option<Instant> = None;
         loop {
             if our_pid.is_none() {
                 our_pid = game_pids().unwrap_or_default().into_iter().find(|p| !before.contains(p));
+                if our_pid.is_some() {
+                    pid_seen = Some(Instant::now());
+                }
             }
             if plugin_pong(shootctl) {
                 break;
@@ -109,8 +113,11 @@ impl MyGame {
             // THE LAUNCHER STUB: right after a client crash the next launch can hang as a
             // ~77 MB Trackmania.exe that never loads (Steam still counts the dead game as
             // running) — 400 s lost per map in Nov 2026; a pid still under 200 MB after 90 s is
-            // that stub: ours, closed, and the caller's next attempt comes up in ~20 s
-            if let (Some(p), true) = (our_pid, t0.elapsed() > Duration::from_secs(90)) {
+            // that stub: ours, closed, and the caller's next attempt comes up in ~20 s. The 90 s run
+            // from the moment the pid APPEARED: since 2026-12-05 every launch first sits ~2 min in
+            // Steam's RunningInstallScript (the Ubisoft Connect Services step) with no game process,
+            // and a real game seen a second after that wait is still small
+            if let (Some(p), true) = (our_pid, pid_seen.map(|s| s.elapsed() > Duration::from_secs(90)).unwrap_or(false)) {
                 if pid_mem_kb(p).map(|kb| kb < 200_000).unwrap_or(false) {
                     kill_pid(p);
                     return Err(format!("our game pid {p} hung as the launcher stub (under 200 MB after 90 s) — closed"));

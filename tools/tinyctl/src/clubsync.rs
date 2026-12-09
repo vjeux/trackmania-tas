@@ -91,6 +91,7 @@ struct Config {
     idle_secs: f64,
     box_wait_s: u64,
     load_wait: String,
+    launch_wait: String,
     tmdrive: String,
     shootctl: String,
     plugin: String,
@@ -143,6 +144,7 @@ fn load_config(path: &Path) -> Result<Config, String> {
         idle_secs: get("idle_secs", "300").parse().unwrap_or(300.0),
         box_wait_s: get("box_wait_s", "7200").parse().unwrap_or(7200),
         load_wait: get("load_wait", "240"),
+        launch_wait: get("launch_wait", "420"),
         tmdrive: get("tmdrive", &format!("{BOX_TOOLS}/tmdrive")),
         shootctl: get("shootctl", &format!("{BOX_TOOLS}/shootctl")),
         plugin: get("plugin", crate::nadeo::QUARANTINE_PLUGIN),
@@ -557,7 +559,7 @@ fn ensure_tokens(ctx: &Ctx) -> Result<Tokens, String> {
     wait_for_box(ctx, "the token mint")?;
     ctx.log("tokens: minting (tmdrive run → token-mint; the game opens for ~1 min)");
     let st = Command::new(&ctx.cfg.tmdrive)
-        .args(["run", "--wait", &ctx.cfg.box_wait_s.to_string(), "--purpose", &format!("Altered BIG Cup sync {}: Nadeo token mint", ctx.stamp), "--", &ctx.exe, "token-mint", "--outdir", &dir.display().to_string(), "--shootctl", &ctx.cfg.shootctl, "--stage-plugin", &ctx.cfg.plugin])
+        .args(["run", "--wait", &ctx.cfg.box_wait_s.to_string(), "--purpose", &format!("Altered BIG Cup sync {}: Nadeo token mint", ctx.stamp), "--", &ctx.exe, "token-mint", "--outdir", &dir.display().to_string(), "--shootctl", &ctx.cfg.shootctl, "--stage-plugin", &ctx.cfg.plugin, "--timeout", &ctx.cfg.launch_wait])
         .status()
         .map_err(|e| format!("{}: {e}", ctx.cfg.tmdrive))?;
     if st.code() == Some(75) {
