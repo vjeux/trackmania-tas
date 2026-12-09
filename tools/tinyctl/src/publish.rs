@@ -56,19 +56,39 @@ pub fn json_strs(body: &str, key: &str) -> Vec<String> {
     out
 }
 
-fn curl(args: &[&str]) -> Result<(String, String), String> {
-    // --max-time 600: a stalled PUT (Summer 12's 24-MB update hung 11 min on 2026-09-11) is
-    // cut and reported instead of holding the publish queue; --retry 1 for transient errors
-    let out = Command::new("curl").arg("-s").arg("--max-time").arg("600").arg("--retry").arg("1").arg("-w").arg("\n%{http_code}").args(args).output().map_err(|e| format!("curl: {e}"))?;
-    let text = String::from_utf8_lossy(&out.stdout).into_owned();
-    let (body, code) = match text.rfind('\n') {
-        Some(i) => (text[..i].to_string(), text[i + 1..].trim().to_string()),
-        None => (text.clone(), String::new()),
-    };
-    if !out.status.success() {
-        return Err(format!("curl exit {}: {}", out.status, String::from_utf8_lossy(&out.stderr).trim()));
+/// One HTTP call through curl: (body, status code). A TRANSIENT answer — HTTP 5xx (an nginx "502 Bad Gateway"
+/// page from Nadeo's front), 408, 429, or no answer at all — is retried HERE: 3 attempts, 2 s then 5 s apart
+/// (15 s after a 429), each retry logged on stderr. curl's own `--retry` is not used any more: on stdout it
+/// writes the failed attempt's body BEFORE the good one, so a 502-then-200 came back as "<html>…502…</html>{json}"
+/// with code 200 and read as "not JSON" (club-sync run 20261209-172540: an IDENTICAL x4 upload left out of its
+/// playlist and the run aborted before its summary). --max-time 600: a stalled PUT (Summer 12's 24-MB update
+/// hung 11 min on 2026-09-11) is cut and reported instead of holding the publish queue.
+pub(crate) fn curl(args: &[&str]) -> Result<(String, String), String> {
+    let url = args.iter().rev().find(|a| a.starts_with("http")).copied().unwrap_or("?");
+    let waits = [2u64, 5];
+    let mut attempt = 0usize;
+    loop {
+        let out = Command::new("curl").arg("-s").arg("--max-time").arg("600").arg("-w").arg("\n%{http_code}").args(args).output().map_err(|e| format!("curl: {e}"))?;
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        let (body, code) = match text.rfind('\n') {
+            Some(i) => (text[..i].to_string(), text[i + 1..].trim().to_string()),
+            None => (text.clone(), String::new()),
+        };
+        let no_answer = !out.status.success() || code.is_empty() || code == "000";
+        let transient = no_answer || code.starts_with('5') || code == "408" || code == "429";
+        if transient && attempt < waits.len() {
+            let what = if no_answer { format!("no answer (curl {}: {})", out.status, String::from_utf8_lossy(&out.stderr).trim()) } else { format!("HTTP {code} {}", body.lines().find(|l| l.contains("<title>")).unwrap_or("").trim()) };
+            let wait = if code == "429" { 15 } else { waits[attempt] };
+            eprintln!("  http: {what} from {url} (attempt {}/{}) — retrying in {wait} s", attempt + 1, waits.len() + 1);
+            std::thread::sleep(Duration::from_secs(wait));
+            attempt += 1;
+            continue;
+        }
+        if !out.status.success() {
+            return Err(format!("curl exit {}: {}", out.status, String::from_utf8_lossy(&out.stderr).trim()));
+        }
+        return Ok((body, code));
     }
-    Ok((body, code))
 }
 
 pub fn token(shootctl: &str, aud: &str) -> Result<String, String> {

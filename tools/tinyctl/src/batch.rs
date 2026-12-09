@@ -29,17 +29,9 @@ use crate::wsx::Wsx;
 const BOX_TOOLS: &str = "/home/vjeux/trackmania-tas/tools/target/release";
 const BOX_BATCH_DIR: &str = "/home/vjeux/shoot/u10s/batch";
 
+/// The one HTTP helper (transient 5xx/408/429/no-answer retries without curl's body-concatenating `--retry`)
 fn curl(args: &[&str]) -> Result<(String, String), String> {
-    let out = Command::new("curl").arg("-s").arg("--max-time").arg("600").arg("--retry").arg("1").arg("-w").arg("\n%{http_code}").args(args).output().map_err(|e| format!("curl: {e}"))?;
-    let text = String::from_utf8_lossy(&out.stdout).into_owned();
-    let (body, code) = match text.rfind('\n') {
-        Some(i) => (text[..i].to_string(), text[i + 1..].trim().to_string()),
-        None => (text.clone(), String::new()),
-    };
-    if !out.status.success() {
-        return Err(format!("curl exit {}: {}", out.status, String::from_utf8_lossy(&out.stderr).trim()));
-    }
-    Ok((body, code))
+    crate::publish::curl(args)
 }
 
 fn md5_hex(data: &[u8]) -> String {
