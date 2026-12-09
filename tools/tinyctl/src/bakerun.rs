@@ -264,7 +264,12 @@ fn bake_one(g: &MyGame, map_wsl: &str, quality: u32, load_timeout: Duration, com
                     Ok(o) => println!("  {name}: frame {file} FAILED: {}", String::from_utf8_lossy(&o.stderr).trim()),
                     Err(e) => println!("  {name}: frame {file} FAILED: {e}"),
                 }
-                std::thread::sleep(Duration::from_millis(3000));
+                // between shots only: a drive (BAKE_RUN_DRIVE_MS) follows the last at once — at the race's GO
+                // when FRAME_AT_MS is about 1 s (an uphill start, BTC 2026 - 07: the car rolls back off the
+                // start in the seconds after GO when nothing holds the throttle, the source map too)
+                if k + 1 < n {
+                    std::thread::sleep(Duration::from_millis(3000));
+                }
             }
         }
         // BAKE_RUN_DRIVE_MS=N (with BAKE_RUN_FRAMES=DIR, 2026-12-09, the first multilap map): after the static

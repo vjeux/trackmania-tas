@@ -153,9 +153,9 @@ fn load_config(path: &Path) -> Result<Config, String> {
         tmdrive: get("tmdrive", &format!("{BOX_TOOLS}/tmdrive")),
         shootctl: get("shootctl", &format!("{BOX_TOOLS}/shootctl")),
         plugin: get("plugin", crate::nadeo::QUARANTINE_PLUGIN),
-        frame_at_ms: get("frame_at_ms", "8000"),
-        frame_shots: get("frame_shots", "2"),
-        drive_ms: get("drive_ms", "0"),
+        frame_at_ms: get("frame_at_ms", "1000"),
+        frame_shots: get("frame_shots", "1"),
+        drive_ms: get("drive_ms", "3000"),
         drive_shots: get("drive_shots", "3"),
     })
 }
