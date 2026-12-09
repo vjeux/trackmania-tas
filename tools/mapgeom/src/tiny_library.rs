@@ -1362,7 +1362,13 @@ fn item_src<'a>(store: &DataStore, model: &str, items_dir: Option<&Path>, embedd
         Some(rest) => format!("ClubItems\\{}", rest.replace('/', "\\")),
         None => format!("Items\\{model}"),
     };
-    if let Some(bytes) = embedded.iter().find(|(k, _)| k.replace('/', "\\").eq_ignore_ascii_case(&want)).map(|(_, v)| v) {
+    // the archive's entry is `Items\<model>` — or an ABSOLUTE path ending in it: BTC 2026 - 07 "Crown the
+    // Craft" (2026-12-09) embeds its 16 items as `C:/Users/GRANADY-PC/Documents/Trackmania/Items/BIG_TM_Cup/…`,
+    // which the game resolves; an exact entry wins over a path that only ends in it
+    let norm = |k: &str| k.replace('/', "\\").to_ascii_lowercase();
+    let want_l = want.to_ascii_lowercase();
+    let tail = format!("\\{want_l}");
+    if let Some(bytes) = embedded.iter().find(|(k, _)| norm(k) == want_l).or_else(|| embedded.iter().find(|(k, _)| norm(k).ends_with(&tail))).map(|(_, v)| v) {
         return Some(ItemSrc::Embedded(bytes));
     }
     find_item_file(store, model).map(ItemSrc::Pack)

@@ -1346,10 +1346,16 @@ pub fn cmd(args: &[String]) {
     let mut carried: Vec<(String, Vec<u8>)> = Vec::new();
     if let Some((src_zip, names)) = crate::header::embedded_zip_bytes(&source.gbx.body) {
         let files: Vec<String> = names.iter().map(|n| n.replace('/', "\\").to_ascii_lowercase()).collect();
+        // an entry is `Items\<model>`, or an ABSOLUTE path ending in `\Items\<model>` (BTC 2026 - 07,
+        // 2026-12-09: `C:/Users/GRANADY-PC/Documents/Trackmania/Items/BIG_TM_Cup/…`)
+        let is_entry_of = |f: &str, m: &str| {
+            let want = format!("items\\{}", m.to_ascii_lowercase());
+            f == want || f.ends_with(&format!("\\{want}"))
+        };
         let still: Vec<String> = specs
             .iter()
             .map(|s| s.model.clone())
-            .filter(|m| files.iter().any(|f| f == &format!("items\\{}", m.to_ascii_lowercase())))
+            .filter(|m| files.iter().any(|f| is_entry_of(f, m)))
             .collect::<std::collections::BTreeSet<_>>()
             .into_iter()
             .collect();
@@ -1357,8 +1363,10 @@ pub fn cmd(args: &[String]) {
             let entries = crate::header::zip_entries(&src_zip);
             for model in &still {
                 let want = format!("items\\{}", model.to_ascii_lowercase());
-                match entries.iter().find(|(n, _)| n.replace('/', "\\").to_ascii_lowercase() == want) {
-                    Some((n, bytes)) if !bytes.is_empty() => carried.push((n.replace('\\', "/"), bytes.clone())),
+                let exact = entries.iter().find(|(n, _)| n.replace('/', "\\").to_ascii_lowercase() == want);
+                match exact.or_else(|| entries.iter().find(|(n, _)| is_entry_of(&n.replace('/', "\\").to_ascii_lowercase(), model))) {
+                    // carried under the RELATIVE name the manifest uses (`Items/<model>`)
+                    Some((_, bytes)) if !bytes.is_empty() => carried.push((format!("Items/{}", model.replace('\\', "/")), bytes.clone())),
                     _ => panic!("source map embeds custom object {model} still placed after the mapping, and its file cannot be read from the source archive"),
                 }
                 let n = specs.iter().filter(|s| &s.model == model).count();
