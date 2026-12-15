@@ -377,6 +377,20 @@ fn session_running(session_id: &str) -> Option<bool> {
     None
 }
 
+/// Remove the lock directory (`$L` in the calling script) so that no late
+/// writer can leave part of it behind (2026-12-15).
+///
+/// A plain `rm -rf` unlinks the files first and the directory last. A renewer
+/// that had checked "still ours" just before the release wrote `renewed_at`
+/// into that gap, the final rmdir failed on a non-empty directory, and the
+/// next driver found a record holding only `renewed_at`: HELD by nobody until
+/// the 120 s lease ran out. Renaming the directory away first is one atomic
+/// step: a late write then lands in the renamed copy that is being deleted,
+/// or fails because `$L` no longer exists. If the rename itself fails (the
+/// in-game plugin can hold a file open on Windows), it falls back to `rm -rf`.
+const REMOVE_LOCK_DIR: &str =
+    "d=\"$L.gone.$$\"; if mv \"$L\" \"$d\" 2>/dev/null; then rm -rf \"$d\"; else rm -rf \"$L\"; fi";
+
 fn lock_file(name: &str) -> String {
     format!("{LOCK_DIR}/{name}")
 }
@@ -555,7 +569,7 @@ impl GameLock {
              k=$(cat \"$L/owner_pid\" 2>/dev/null); \
              if [ -n \"$k\" ] && [ \"$k\" != '{mypid}' ] && kill -0 \"$k\" 2>/dev/null; then \
                echo \"nested:$k\"; exit 0; fi; \
-             rm -rf \"$L\"; echo released",
+             {REMOVE_LOCK_DIR}; echo released",
             mypid = std::process::id()
         ));
         match out {
@@ -594,7 +608,7 @@ pub fn acquire_as(host: Host, identity: Identity, purpose: &str) -> Result<GameL
                 if let Some(msg) = reason.describe(&h) {
                     eprintln!("{msg}");
                 }
-                host.read_cmd(&format!("rm -rf {LOCK_DIR}")).map_err(Error::Lock)?;
+                host.read_cmd(&format!("L={LOCK_DIR}; {REMOVE_LOCK_DIR}")).map_err(Error::Lock)?;
             }
         }
     }
@@ -818,20 +832,18 @@ pub fn renew_daemon(host: &Host) {
     };
     loop {
         std::thread::sleep(std::time::Duration::from_secs((LEASE_S / 3).max(5)));
+        // One command for the check and the write (2026-12-15): as two, a
+        // release between them let this write land after the record was gone.
         let still_ours = host
             .read_cmd(&format!(
                 "L={LOCK_DIR}; [ -d \"$L\" ] || {{ echo gone; exit 0; }}; \
-                 [ \"$(cat \"$L/session\" 2>/dev/null)\" = '{me}' ] && echo ours || echo theirs"
+                 [ \"$(cat \"$L/session\" 2>/dev/null)\" = '{me}' ] || {{ echo theirs; exit 0; }}; \
+                 printf '%s' '{}' > \"$L/renewed_at\" && echo ours",
+                now_s()
             ))
             .unwrap_or_else(|_| "gone".into());
-        match still_ours.trim() {
-            "ours" => {
-                let _ = host.read_cmd(&format!(
-                    "printf '%s' '{}' > '{LOCK_DIR}/renewed_at'",
-                    now_s()
-                ));
-            }
-            _ => return,
+        if still_ours.trim() != "ours" {
+            return;
         }
     }
 }
@@ -852,7 +864,7 @@ pub fn release_detached(host: &Host) -> Result<String> {
              k=$(cat \"$L/owner_pid\" 2>/dev/null); \
              if [ -n \"$k\" ] && [ \"$k\" != '{mypid}' ] && kill -0 \"$k\" 2>/dev/null; then \
                echo \"nested:$k\"; exit 0; fi; \
-             rm -rf \"$L\"; echo released",
+             {REMOVE_LOCK_DIR}; echo released",
             mypid = std::process::id()
         ))
         .map_err(Error::Lock)?;

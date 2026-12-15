@@ -247,8 +247,16 @@ fn launch_settle(
 
     // THE GAME THAT CAME UP MUST BE THE INSTALL WE NAMED (2026-12-09). This
     // launch started it, so a wrong one is ours to stop — by its pid, nothing
-    // else.
-    verify_started(lock, install, pid).map_err(Settle::Fatal)?;
+    // else. A settled pid that is already gone when its path is read is the
+    // bootstrapper's hand-off (2026-12-15), not a verdict: the loop below
+    // checks the game it hands off to.
+    let mut verified = verify_started(lock, install, pid).map_err(Settle::Fatal)?;
+    if !verified {
+        eprintln!(
+            "tmdrive: pid {pid} exited before it could be checked (the start-up hand-off); \
+             waiting for the game it hands off to"
+        );
+    }
 
     // The process exists. Now: did Openplanet finish starting, or is it stuck
     // on the Nadeo login? A stalled one renders fine and then exits minutes
@@ -261,15 +269,22 @@ fn launch_settle(
     let mut game = pid;
     while crate::now_s() < deadline {
         if let Some(cur) = crate::game_pid(&lock.host) {
-            if cur != game {
-                verify_started(lock, install, cur).map_err(Settle::Fatal)?;
+            // A pid that vanishes under its own check is another hand-off step:
+            // the next tick reads the game after it.
+            if cur != game && verify_started(lock, install, cur).map_err(Settle::Fatal)? {
                 eprintln!("tmdrive: the game handed off from pid {game} to pid {cur}");
                 game = cur;
+                verified = true;
             }
         }
         last = openplanet_ready(&lock.host, game);
         match &last {
             OpState::Ready => {
+                // Never bind a game whose install was not checked.
+                if !verified && !verify_started(lock, install, game).map_err(Settle::Fatal)? {
+                    std::thread::sleep(std::time::Duration::from_secs(2));
+                    continue;
+                }
                 if attempt > 1 {
                     eprintln!("tmdrive: launch attempt {attempt} succeeded");
                 }
@@ -300,29 +315,28 @@ fn launch_settle(
 }
 
 /// The game `pid`, which the caller's launch started, must run from
-/// `install`'s executable. When it does not — or when its path cannot be read,
-/// so it cannot be vouched for — it is killed by that pid alone and the launch
-/// fails.
-fn verify_started(lock: &GameLock, install: &crate::install::Install, pid: u32) -> Result<()> {
-    match crate::install::running_check(&lock.host, install, pid) {
-        crate::install::Running::Ours => {
+/// `install`'s executable. `Ok(true)`: it does. `Ok(false)`: it had already
+/// exited when its path was read (the start-up hand-off), so there is nothing
+/// to judge yet. When it runs from another install, or is ALIVE with a path
+/// that cannot be read, it is killed by that pid alone and the launch fails.
+fn verify_started(lock: &GameLock, install: &crate::install::Install, pid: u32) -> Result<bool> {
+    use crate::install::{Running, Started};
+    let running = crate::install::running_check(&lock.host, install, pid);
+    let alive = match running {
+        Running::Unknown => crate::install::pid_alive(&lock.host, pid),
+        _ => Some(true),
+    };
+    match crate::install::started_verdict(install, &running, alive) {
+        Started::Ours => {
             eprintln!("tmdrive: the running game (pid {pid}) is {}", install.exe_win);
-            Ok(())
+            Ok(true)
         }
-        crate::install::Running::Other(p) => {
+        Started::HandedOff => Ok(false),
+        Started::Kill(why) => {
             kill_pid(lock, pid)?;
             Err(Error::Op(format!(
-                "the launch started the WRONG install: pid {pid} runs {p}, not {}. Killed that \
-                 pid (only it) and stopped; another launch would start it again.",
-                install.exe_win
-            )))
-        }
-        crate::install::Running::Unknown => {
-            kill_pid(lock, pid)?;
-            Err(Error::Op(format!(
-                "cannot read the executable of the game this launch started (pid {pid}), so it \
-                 cannot be checked against {}. Killed that pid (only it) and stopped.",
-                install.exe_win
+                "pid {pid}: {why}. Killed that pid (only it) and stopped; another launch would \
+                 start it again."
             )))
         }
     }
@@ -356,11 +370,20 @@ pub fn launch_via_steam(lock: &GameLock) -> Result<()> {
 /// fails. Returns the install it checked against.
 pub fn assert_launched_install(lock: &GameLock) -> Result<crate::install::Install> {
     let install = crate::install::resolve_install(&lock.host)?;
-    let Some(pid) = crate::game_pid(&lock.host) else {
-        return Err(Error::Op("no game process to check after the launch".into()));
-    };
-    verify_started(lock, &install, pid)?;
-    Ok(install)
+    // The plugin already answers, so the hand-off is over; a pid that still
+    // vanishes under the check is re-read a couple of times before giving up.
+    for _ in 0..3 {
+        let Some(pid) = crate::game_pid(&lock.host) else {
+            return Err(Error::Op("no game process to check after the launch".into()));
+        };
+        if verify_started(lock, &install, pid)? {
+            return Ok(install);
+        }
+        std::thread::sleep(std::time::Duration::from_secs(2));
+    }
+    Err(Error::Op(
+        "the game's pid kept changing under the install check; nothing was killed".into(),
+    ))
 }
 
 /// Kill ONE process by its pid: the only kill used on a game this code has

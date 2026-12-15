@@ -277,6 +277,71 @@ pub fn check_running(install: &Install, exe: Option<&str>) -> Running {
     }
 }
 
+/// What a launch does with a game process it started, once that process's
+/// executable has been read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Started {
+    /// It runs from the resolved install.
+    Ours,
+    /// It exited before it could be checked: the start-up HAND-OFF, not a
+    /// verdict. The process Steam starts registers with Ubisoft Connect and
+    /// exits, and the launcher starts the real game, up to minutes later on a
+    /// cold launcher chain. Wait for the game it hands off to, and check that.
+    HandedOff,
+    /// Stop the launch and kill this pid, which the launch started: another
+    /// install's game, or a LIVE process whose executable cannot be read.
+    Kill(String),
+}
+
+/// Decide what to do with a started process. Pure: `alive` is asked only when
+/// the executable could not be read, and `None` there (no answer from the
+/// process table) is not "gone".
+///
+/// 2026-12-15: the first version read every unreadable path as "cannot vouch
+/// for it" and killed. After the game update, the settled pid was the
+/// short-lived bootstrapper; it had exited by the time its path was read, the
+/// launch killed a pid that no longer existed and failed, and the Ubisoft
+/// launcher brought the real game up two minutes later with no lock bound.
+pub fn started_verdict(install: &Install, running: &Running, alive: Option<bool>) -> Started {
+    match running {
+        Running::Ours => Started::Ours,
+        Running::Other(p) => Started::Kill(format!(
+            "the launch started the WRONG install: it runs {p}, not {}",
+            install.exe_win
+        )),
+        Running::Unknown => match alive {
+            Some(false) => Started::HandedOff,
+            _ => Started::Kill(format!(
+                "it is running but its executable cannot be read, so it cannot be checked against {}",
+                install.exe_win
+            )),
+        },
+    }
+}
+
+/// Is `pid` still a running Trackmania? `None` when the process table gave no
+/// answer at all (WSL interop down): no signal, which must not read as "gone".
+pub fn pid_alive(host: &Host, pid: u32) -> Option<bool> {
+    let out = host
+        .read_cmd(&format!(
+            "{} /FI \"PID eq {pid}\" /NH /FO CSV 2>/dev/null",
+            crate::system32("tasklist.exe")
+        ))
+        .ok()?;
+    pid_alive_from(&out)
+}
+
+fn pid_alive_from(tasklist_out: &str) -> Option<bool> {
+    if tasklist_out.lines().any(|l| l.contains("Trackmania.exe")) {
+        Some(true)
+    } else if tasklist_out.contains("INFO:") {
+        // "INFO: No tasks are running which match the specified criteria."
+        Some(false)
+    } else {
+        None
+    }
+}
+
 /// Read the running game's executable, a few times before calling it unknown:
 /// a process in the middle of its startup hand-off can briefly answer nothing.
 pub fn running_check(host: &Host, install: &Install, pid: u32) -> Running {
@@ -412,5 +477,45 @@ mod tests {
         assert_eq!(check_running(&i, Some(UBI)), Running::Other(UBI.to_string()));
         assert_eq!(check_running(&i, None), Running::Unknown);
         assert_eq!(check_running(&i, Some("  ")), Running::Unknown);
+    }
+
+    #[test]
+    fn a_started_game_from_the_resolved_install_is_kept() {
+        let i = choose_install(STEAM, true, Some("1.0"), &[UBI.to_string()], false).unwrap();
+        assert_eq!(started_verdict(&i, &Running::Ours, Some(true)), Started::Ours);
+    }
+
+    #[test]
+    fn a_started_game_from_another_install_is_killed() {
+        let i = choose_install(STEAM, true, Some("1.0"), &[UBI.to_string()], false).unwrap();
+        match started_verdict(&i, &Running::Other(UBI.to_string()), Some(true)) {
+            Started::Kill(why) => assert!(why.contains("WRONG install"), "{why}"),
+            v => panic!("expected Kill, got {v:?}"),
+        }
+    }
+
+    #[test]
+    fn a_started_pid_that_already_exited_is_the_hand_off_not_a_kill() {
+        // 2026-12-15: the bootstrapper had exited by the time its path was read.
+        let i = choose_install(STEAM, true, Some("1.0"), &[UBI.to_string()], false).unwrap();
+        assert_eq!(started_verdict(&i, &Running::Unknown, Some(false)), Started::HandedOff);
+    }
+
+    #[test]
+    fn a_live_started_pid_with_an_unreadable_path_is_still_killed() {
+        let i = choose_install(STEAM, true, Some("1.0"), &[], false).unwrap();
+        assert!(matches!(started_verdict(&i, &Running::Unknown, Some(true)), Started::Kill(_)));
+        // No answer from the process table is not "gone".
+        assert!(matches!(started_verdict(&i, &Running::Unknown, None), Started::Kill(_)));
+    }
+
+    #[test]
+    fn the_process_table_answers_are_read_three_ways() {
+        assert_eq!(pid_alive_from("\"Trackmania.exe\",\"64868\",\"Console\",\"1\",\"512,000 K\"\r\n"), Some(true));
+        assert_eq!(
+            pid_alive_from("INFO: No tasks are running which match the specified criteria.\r\n"),
+            Some(false)
+        );
+        assert_eq!(pid_alive_from(""), None);
     }
 }
