@@ -61,6 +61,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+pub mod front;
 pub mod host;
 pub mod install;
 pub mod ops;

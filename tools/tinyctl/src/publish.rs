@@ -394,11 +394,11 @@ fn playcheck(o: &PublishOpts, auth_core: &str, file_url: &str, uid: &str) -> Res
         format!("car at {:.1},{:.1},{:.1}", p[0], p[1], p[2])
     };
     let shot = o.outdir.join(format!("playcheck-{uid}.png"));
-    let win = crate::wsx::to_win(shot.to_str().unwrap()).replace('/', "\\");
-    let st = Command::new(POWERSHELL).args(["-ExecutionPolicy", "Bypass", "-File", "C:\\Users\\vjeux\\shotdpi.ps1", &win]).output().map_err(|e| format!("powershell: {e}"))?;
+    // kept only when the game's window was in front (tmdrive::front: a shot of another app fails)
+    let st = tmdrive::front::shotdpi_guarded(&shot, true);
     let size = std::fs::metadata(&shot).map(|m| m.len()).unwrap_or(0);
     get("/back");
-    Ok(format!("playcheck\tplayground after {:.0}s\t{car_note}\tscreenshot {} ({size} B, powershell {})", t0.elapsed().as_secs_f64(), shot.display(), st.status))
+    Ok(format!("playcheck\tplayground after {:.0}s\t{car_note}\tscreenshot {} ({size} B, {})", t0.elapsed().as_secs_f64(), shot.display(), st.map(|_| "kept".to_string()).unwrap_or_else(|e| format!("FAILED: {e}"))))
 }
 
 // ---------------------------------------------------------------- devserver

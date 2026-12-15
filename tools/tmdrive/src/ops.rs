@@ -60,7 +60,45 @@ pub const GAME_AND_LAUNCHER_IMAGES: &[&str] =
 /// actually finished starting.
 pub const OP_LOG: &str = "/mnt/c/Users/vjeux/OpenplanetNext/Openplanet.log";
 
-/// Did the newest Openplanet session finish starting?
+/// What the newest Openplanet session says about the game `pid`.
+#[derive(Debug, Clone, PartialEq)]
+enum OpState {
+    /// `Loop entry initialization...`: the script engine is coming up.
+    Ready,
+    /// This game's session, not at the loop yet: still starting, or stalled on
+    /// the Nadeo web-services login (see [`openplanet_ready`]).
+    Stalled,
+    /// This game's Openplanet gave up: a game build newer than Openplanet
+    /// (2026-12-15 14:16 PT: the game updated to 2026.12.1, and Openplanet
+    /// 1.29.14 logged `Unknown game version … Openplanet can not initialize`).
+    Unsupported(String),
+    /// No session of THIS game in the log: Openplanet has not started in it
+    /// (yet), or never will. The newest session is an older game's; reading it
+    /// as this game's called a dead 14:05 session ready after the 14:16 update.
+    NoSession,
+}
+
+/// The newest session of `log` (the text from its last `Openplanet for
+/// Trackmania` line) read against the game `pid` (its `Process ID:` line).
+fn op_state(log: &str, pid: u32) -> OpState {
+    let Some(start) = log.rfind("Openplanet for Trackmania") else {
+        return OpState::NoSession;
+    };
+    let session = &log[start..];
+    let session_pid = session.lines().find_map(|l| l.split("Process ID:").nth(1)).and_then(|v| v.trim().parse::<u32>().ok());
+    if session_pid != Some(pid) {
+        return OpState::NoSession;
+    }
+    if session.contains("Loop entry initialization") {
+        return OpState::Ready;
+    }
+    if let Some(l) = session.lines().find(|l| l.contains("can not initialize") || l.contains("Unknown game version")) {
+        return OpState::Unsupported(l.split("]  ").last().unwrap_or(l).trim().to_string());
+    }
+    OpState::Stalled
+}
+
+/// Did the newest Openplanet session — the game `pid`'s own — finish starting?
 ///
 /// `Loop entry initialization...` is the line that means the script engine is
 /// coming up. A session that sits at `Initializing meta...` is stalled on the
@@ -68,19 +106,14 @@ pub const OP_LOG: &str = "/mnt/c/Users/vjeux/OpenplanetNext/Openplanet.log";
 /// game renders, and then the game exits on its own a few minutes later with
 /// no crash and no Windows error record. shootctl learned this in August; it
 /// cost this session another two hours to rediscover from the other end.
-fn openplanet_ready(host: &crate::Host) -> Option<bool> {
+fn openplanet_ready(host: &crate::Host, pid: u32) -> OpState {
     let out = host
         .read_cmd(&format!(
             "n=$(grep -n 'Openplanet for Trackmania' '{OP_LOG}' 2>/dev/null | tail -1 | cut -d: -f1); \
-             [ -n \"$n\" ] || {{ echo NOSESSION; exit 0; }}; \
-             tail -n +\"$n\" '{OP_LOG}' | grep -qF 'Loop entry initialization' && echo READY || echo STALLED"
+             [ -n \"$n\" ] && tail -n +\"$n\" '{OP_LOG}' | head -600; true"
         ))
-        .ok()?;
-    match out.trim() {
-        "READY" => Some(true),
-        "STALLED" => Some(false),
-        _ => None,
-    }
+        .unwrap_or_default();
+    op_state(&out, pid)
 }
 
 /// Launch the game and wait until it is actually usable.
@@ -110,9 +143,24 @@ pub fn launch(lock: &GameLock, timeout_s: u64) -> Result<u32> {
             ),
             crate::install::Running::Ours => {}
         }
-        if openplanet_ready(&lock.host) != Some(false) {
-            lock.bind_game(pid)?;
-            return Ok(pid);
+        match openplanet_ready(&lock.host, pid) {
+            OpState::Ready => {
+                lock.bind_game(pid)?;
+                return Ok(pid);
+            }
+            OpState::Unsupported(line) => {
+                return Err(Error::Op(format!(
+                    "the running game (pid {pid}) has no working Openplanet: {line}. Openplanet needs \
+                     its release for this game build (openplanet.dev); not adopted, not killed."
+                )))
+            }
+            OpState::NoSession => {
+                return Err(Error::Op(format!(
+                    "the running game (pid {pid}) has no Openplanet session of its own in {OP_LOG} \
+                     (Openplanet did not load in it); not adopted, not killed."
+                )))
+            }
+            OpState::Stalled => {}
         }
         eprintln!("tmdrive: the running game is stalled in Openplanet startup — restarting it");
         kill_with_launcher(lock)?;
@@ -205,25 +253,50 @@ fn launch_settle(
     // The process exists. Now: did Openplanet finish starting, or is it stuck
     // on the Nadeo login? A stalled one renders fine and then exits minutes
     // later, so waiting this out here is far cheaper than debugging it later.
+    // The session read is the CURRENT game's: the settled pid can be the
+    // bootstrapper, which exits when the Ubisoft launcher brings up the real
+    // game about two minutes later (2026-12-15: pid 64868 settled, the real
+    // game was 34504). That hand-off is waited out, not a failure.
+    let mut last = OpState::NoSession;
+    let mut game = pid;
     while crate::now_s() < deadline {
-        match openplanet_ready(&lock.host) {
-            Some(true) => {
+        if let Some(cur) = crate::game_pid(&lock.host) {
+            if cur != game {
+                verify_started(lock, install, cur).map_err(Settle::Fatal)?;
+                eprintln!("tmdrive: the game handed off from pid {game} to pid {cur}");
+                game = cur;
+            }
+        }
+        last = openplanet_ready(&lock.host, game);
+        match &last {
+            OpState::Ready => {
                 if attempt > 1 {
                     eprintln!("tmdrive: launch attempt {attempt} succeeded");
                 }
-                lock.bind_game(pid).map_err(|e| Settle::Retry(e.to_string()))?;
-                return Ok(pid);
+                lock.bind_game(game).map_err(|e| Settle::Retry(e.to_string()))?;
+                return Ok(game);
             }
-            _ => {
-                if crate::game_pid(&lock.host).is_none() {
-                    return Err(Settle::Retry("the game exited during startup".into()));
-                }
+            // Another launch hits the same wall: this launch started the game, so it is stopped by its
+            // pid (nothing else) and the launch fails with what to do.
+            OpState::Unsupported(line) => {
+                let _ = kill_pid(lock, game);
+                return Err(Settle::Fatal(Error::Op(format!(
+                    "Openplanet cannot initialize on this game build: {line}. Install the Openplanet \
+                     release for it (openplanet.dev), then launch again. The game this launch started \
+                     (pid {game}) was closed."
+                ))));
             }
+            // still starting, between the bootstrapper and the real game, or stalled on the login
+            OpState::Stalled | OpState::NoSession => {}
         }
         std::thread::sleep(std::time::Duration::from_secs(2));
         lock.renew();
     }
-    Err(Settle::Retry("Openplanet stalled during startup (the Nadeo login never completed)".into()))
+    Err(Settle::Retry(if last == OpState::NoSession {
+        format!("Openplanet never started a session in the game (pid {game}) within {timeout_s}s: not loaded (a game build newer than Openplanet?), or the launcher never brought up the real game")
+    } else {
+        "Openplanet stalled during startup (the Nadeo login never completed)".into()
+    }))
 }
 
 /// The game `pid`, which the caller's launch started, must run from
@@ -496,22 +569,11 @@ pub fn hold_key(lock: &GameLock, vk: u8, hold_ms: u64) -> Result<String> {
     };
     // The script goes through a FILE, not a -Command string: three layers of
     // quoting (sh -c, PowerShell, C# member definitions) is where the
-    // previous version of this spent its bugs.
-    let script = format!(
-        r#"$sig = '[DllImport("user32.dll")] public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, System.UIntPtr dwExtraInfo);
-[DllImport("user32.dll")] public static extern bool SetForegroundWindow(System.IntPtr hWnd);
-[DllImport("user32.dll")] public static extern void SwitchToThisWindow(System.IntPtr hWnd, bool fAltTab);
-[DllImport("user32.dll")] public static extern System.IntPtr GetForegroundWindow();'
-$k = Add-Type -MemberDefinition $sig -Name Keys -Namespace TmDrive -PassThru
-$p = Get-Process Trackmania -ErrorAction SilentlyContinue | Select-Object -First 1
-if (-not $p) {{ Write-Output 'no Trackmania process'; exit 1 }}
-$h = $p.MainWindowHandle
-$k::keybd_event(0x12, 0x38, 0, [System.UIntPtr]::Zero); [void]$k::SetForegroundWindow($h); $k::keybd_event(0x12, 0x38, 2, [System.UIntPtr]::Zero); Start-Sleep -Milliseconds 150
-if ($k::GetForegroundWindow() -ne $h) {{ $k::SwitchToThisWindow($h, $true); Start-Sleep -Milliseconds 300 }}
-$k::keybd_event({vk}, {scan}, 1, [System.UIntPtr]::Zero); Start-Sleep -Milliseconds {hold_ms}; $k::keybd_event({vk}, {scan}, 3, [System.UIntPtr]::Zero)
-Write-Output 'held'
-"#
-    );
+    // previous version of this spent its bugs. It is front::key_script: the
+    // focus dance, then the key -- or NO key when the game still is not the
+    // foreground window (taking over an idle box never types into the
+    // person's apps, 2026-12-15).
+    let script = crate::front::key_script(vk, scan, 1, 3, hold_ms);
     let unix_path = format!("/mnt/c/Users/vjeux/tmdrive-holdkey-{}.ps1", std::process::id());
     let win_path = unix_path.replace("/mnt/c/", "C:/");
     write_game_file_raw(&lock.host, &unix_path, &script)?;
@@ -521,7 +583,13 @@ Write-Output 'held'
         .read_cmd(&format!("'{ps}' -NoProfile -ExecutionPolicy Bypass -File '{win_path}'; rm -f '{unix_path}'"))
         .map_err(Error::Op);
     lock.renew();
-    out
+    match out {
+        Ok(text) if text.contains("NOT FOCUSED") => Err(Error::Op(format!(
+            "no key sent: the game is not the foreground window ({})",
+            crate::front::parse_front(&text).map(|f| f.describe()).unwrap_or_else(|e| e)
+        ))),
+        other => other,
+    }
 }
 
 /// Write text to a file on the box (helper for scripts that must not be
@@ -610,3 +678,43 @@ pub fn write_game_file(lock: &GameLock, local: &str, remote: &str) -> Result<()>
     Ok(())
 }
 
+
+#[cfg(test)]
+mod op_state_tests {
+    use super::{op_state, OpState};
+
+    /// The box's 14:23 session on 2026-12-15: Openplanet 1.29.14 on the freshly updated game.
+    const UNSUPPORTED: &str = "[        Platform] [  LOG] [14:23:04.405]  Openplanet for Trackmania Next x64\n\
+[        Platform] [  LOG] [14:23:04.406]  Openplanet: 1.29.14 (next, Public, 6fd4200f)\n\
+[        Platform] [ TRAC] [14:23:04.406]  Process ID: 77776\n\
+[        Platform] [  LOG] [14:23:11.126]  Update found and ready to install!\n\
+[     GameVersion] [ERROR] [14:23:15.409]  Fatal: Unable to detect MainUpdate hook pointer.\n\
+[        Platform] [ERROR] [14:23:15.410]  Unknown game version 0x000000006B0F2E93\n\
+[        Platform] [ERROR] [14:23:15.410]  Openplanet can not initialize. Please report!\n";
+
+    fn session(pid: u32, tail: &str) -> String {
+        format!("[        Platform] [  LOG] [14:05:00.000]  Openplanet for Trackmania Next x64\n[        Platform] [ TRAC] [14:05:00.001]  Process ID: {pid}\n{tail}")
+    }
+
+    #[test]
+    fn a_session_of_another_game_is_no_session_of_this_one() {
+        // the 14:05 session (an older game) once read as the new game's READY
+        let old = session(4632, "[    ScriptEngine] [  LOG] [14:05:08.000]  Loop entry initialization...\n");
+        assert_eq!(op_state(&old, 4632), OpState::Ready);
+        assert_eq!(op_state(&old, 88544), OpState::NoSession);
+        assert_eq!(op_state("", 88544), OpState::NoSession);
+    }
+
+    #[test]
+    fn an_openplanet_older_than_the_game_is_unsupported() {
+        match op_state(UNSUPPORTED, 77776) {
+            OpState::Unsupported(l) => assert!(l.contains("Unknown game version") || l.contains("can not initialize"), "{l}"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn this_games_session_short_of_the_loop_is_stalled() {
+        assert_eq!(op_state(&session(77776, "[        Platform] [  LOG] [14:05:02.000]  Initializing meta...\n"), 77776), OpState::Stalled);
+    }
+}

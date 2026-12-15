@@ -675,32 +675,18 @@ pub fn tap_key(name: &str, hold_ms: u64) -> Result<String, String> {
         }
     };
     let (down, up) = if ext { (1u32, 3u32) } else { (0u32, 2u32) };
-    let script = format!(
-        "$sig = '[DllImport(\"user32.dll\")] public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, System.UIntPtr dwExtraInfo); \
-         [DllImport(\"user32.dll\")] public static extern bool SetForegroundWindow(System.IntPtr hWnd); \
-         [DllImport(\"user32.dll\")] public static extern void SwitchToThisWindow(System.IntPtr hWnd, bool fAltTab); \
-         [DllImport(\"user32.dll\")] public static extern System.IntPtr GetForegroundWindow(); \
-         [DllImport(\"user32.dll\")] public static extern int GetWindowText(System.IntPtr hWnd, System.Text.StringBuilder text, int count);'; \
-         $k = Add-Type -MemberDefinition $sig -Name Keys2 -Namespace Drive -PassThru; \
-         $p = Get-Process Trackmania -ErrorAction SilentlyContinue | Select-Object -First 1; \
-         if (-not $p) {{ 'no Trackmania process'; exit 1 }}; \
-         $h = $p.MainWindowHandle; \
-         $k::keybd_event(0x12, 0x38, 0, [System.UIntPtr]::Zero); [void]$k::SetForegroundWindow($h); $k::keybd_event(0x12, 0x38, 2, [System.UIntPtr]::Zero); Start-Sleep -Milliseconds 200; \
-         if ($k::GetForegroundWindow() -ne $h) {{ $k::SwitchToThisWindow($h, $true); Start-Sleep -Milliseconds 300 }}; \
-         $sb = New-Object System.Text.StringBuilder 256; [void]$k::GetWindowText($k::GetForegroundWindow(), $sb, 256); \
-         $k::keybd_event({vk}, {scan}, {down}, [System.UIntPtr]::Zero); Start-Sleep -Milliseconds {hold_ms}; $k::keybd_event({vk}, {scan}, {up}, [System.UIntPtr]::Zero); \
-         'tapped fg=[' + $sb.ToString() + ']'"
-    );
-    let out = std::process::Command::new(super::shootset::POWERSHELL)
-        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &script])
-        .stdin(std::process::Stdio::null())
-        .output()
-        .map_err(|e| format!("powershell: {e}"))?;
-    let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    if !out.status.success() || !text.contains("tapped") {
-        return Err(format!("keybd_event script: {text} {}", String::from_utf8_lossy(&out.stderr).trim()));
+    // the focus dance, then the key — or no key at all when the game is still not the foreground window
+    // (tmdrive::front: taking over an idle box never types into the person's apps, 2026-12-15)
+    let script = tmdrive::front::key_script(vk, scan, down, up, hold_ms);
+    let (code, text) = tmdrive::front::run_ps(&script)?;
+    let reading = tmdrive::front::parse_front(&text).map(|f| f.describe()).unwrap_or_default();
+    if code == 3 {
+        return Err(format!("no key sent: the game is not the foreground window ({reading})"));
     }
-    Ok(text)
+    if code != 0 || !text.contains("held") {
+        return Err(format!("keybd_event script (exit {code}): {}", text.trim()));
+    }
+    Ok(format!("tapped ({reading})"))
 }
 
 /// The profile skin swapped for a test zip, and put back on drop. The game

@@ -210,10 +210,9 @@ fn bake_one(g: &MyGame, map_wsl: &str, quality: u32, load_timeout: Duration, com
             let _ = std::fs::create_dir_all(&dir);
             for k in 0..shots {
                 let file = format!("{dir}/shot-{k}.png");
-                let win = format!("C:/Users/vjeux/tinyshots/_check/{stem}/shot-{k}.png").replace('/', "\\");
-                let o = Command::new("/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe").args(["-ExecutionPolicy", "Bypass", "-File", "C:\\Users\\vjeux\\shotdpi.ps1", &win]).output();
-                let ok = o.map(|o| o.status.success()).unwrap_or(false) && std::fs::metadata(&file).map(|m| m.len() > 0).unwrap_or(false);
-                println!("  {name}: shot {k} {} ({})", if ok { "taken" } else { "FAILED" }, file);
+                // kept only when the game's window was in front (tmdrive::front: a shot of another app fails)
+                let r = tmdrive::front::shotdpi_guarded(std::path::Path::new(&file), true);
+                println!("  {name}: shot {k} {} ({})", match &r { Ok(()) => "taken".to_string(), Err(e) => format!("FAILED: {e}") }, file);
                 std::thread::sleep(Duration::from_millis(shot_every_ms));
             }
         }
@@ -255,13 +254,9 @@ fn bake_one(g: &MyGame, map_wsl: &str, quality: u32, load_timeout: Duration, com
             std::thread::sleep(Duration::from_millis(at_ms));
             for k in 0..n {
                 let file = format!("{dir}/{stem}-{k}.png");
-                let win = file.strip_prefix("/mnt/c/").map(|r| format!("C:\\{}", r.replace('/', "\\"))).unwrap_or(file.clone());
-                let st = std::process::Command::new("/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe")
-                    .args(["-ExecutionPolicy", "Bypass", "-File", "C:\\Users\\vjeux\\shotdpi.ps1", &win])
-                    .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped()).output();
-                match st {
-                    Ok(o) if o.status.success() => println!("  {name}: frame {file}"),
-                    Ok(o) => println!("  {name}: frame {file} FAILED: {}", String::from_utf8_lossy(&o.stderr).trim()),
+                // kept only when the game's window was in front (tmdrive::front: a shot of another app fails)
+                match tmdrive::front::shotdpi_guarded(std::path::Path::new(&file), true) {
+                    Ok(()) => println!("  {name}: frame {file}"),
                     Err(e) => println!("  {name}: frame {file} FAILED: {e}"),
                 }
                 // between shots only: a drive (BAKE_RUN_DRIVE_MS) follows the last at once — at the race's GO
@@ -290,9 +285,10 @@ fn bake_one(g: &MyGame, map_wsl: &str, quality: u32, load_timeout: Duration, com
                     std::thread::sleep(rest);
                 }
                 let file = format!("{dir}/{stem}-drive-{k}.png");
-                let win = file.strip_prefix("/mnt/c/").map(|r| format!("C:\\{}", r.replace('/', "\\"))).unwrap_or(file.clone());
-                let ok = Command::new("/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe").args(["-ExecutionPolicy", "Bypass", "-File", "C:\\Users\\vjeux\\shotdpi.ps1", &win]).stdin(std::process::Stdio::null()).output().map(|o| o.status.success()).unwrap_or(false);
-                println!("  {name}: drive frame {k} at {:.1} s {} ({file})", t0.elapsed().as_secs_f64(), if ok { "taken" } else { "FAILED" });
+                // no focus change while the key is held (the key process brought the game forward, and sends
+                // nothing otherwise); the still is kept only when the game was in front on both sides of it
+                let r = tmdrive::front::shotdpi_guarded(std::path::Path::new(&file), false);
+                println!("  {name}: drive frame {k} at {:.1} s {} ({file})", t0.elapsed().as_secs_f64(), match &r { Ok(()) => "taken".to_string(), Err(e) => format!("FAILED: {e}") });
             }
             let held = match key {
                 Ok(c) => c.wait_with_output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string() + String::from_utf8_lossy(&o.stderr).trim()).unwrap_or_else(|e| e.to_string()),

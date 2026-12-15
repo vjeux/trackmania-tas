@@ -41,7 +41,6 @@ const MAPS_SHOOT: &str = "/mnt/c/Users/vjeux/OneDrive/Documents/Trackmania/Maps/
 /// write, no OneDrive); `MAPS_SHOOT` is the alias the game loads it through.
 pub const SHOOT_TARGET: &str = "/mnt/c/tm/_shoot";
 pub const POWERSHELL: &str = "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe";
-const SHOTDPI: &str = "C:\\Users\\vjeux\\shotdpi.ps1";
 
 #[derive(Clone, Debug)]
 pub struct View {
@@ -593,36 +592,24 @@ fn probe(nonce: usize) -> Result<String, String> {
 }
 
 /// One DPI-aware capture of the whole screen into `file` (a WSL path under
-/// /mnt/c, handed to PowerShell as `C:\...`).
+/// /mnt/c, handed to PowerShell as `C:\...`). Kept only when the game's window
+/// was in front just before and just after (tmdrive::front: a shot of another
+/// app is a failed shot, retried once, never kept).
 pub fn screenshot(file: &Path) -> Result<(), String> {
-    let win = super::game_path(file.to_str().ok_or("screenshot path is not utf-8")?)?.replace('/', "\\");
-    let status = std::process::Command::new(POWERSHELL)
-        .args(["-ExecutionPolicy", "Bypass", "-File", SHOTDPI, &win])
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::piped())
-        .output()
-        .map_err(|e| format!("powershell: {e}"))?;
-    if !status.status.success() {
-        return Err(format!("shotdpi.ps1 failed: {}", String::from_utf8_lossy(&status.stderr).trim()));
-    }
-    // PowerShell returns when the file is closed; make sure it is there.
-    let t0 = Instant::now();
-    while t0.elapsed().as_secs() < 10 {
-        if std::fs::metadata(file).map(|m| m.len() > 0).unwrap_or(false) {
-            return Ok(());
-        }
-        std::thread::sleep(Duration::from_millis(200));
-    }
-    Err(format!("{}: not written", file.display()))
+    tmdrive::front::shotdpi_guarded(file, true)
 }
 
 /// `seconds` of the whole screen as an H.264 clip: ffmpeg's gdigrab reads the
 /// full 3840x2160 desktop (measured 2026-09-08: unlike shot.ps1 it is not cut
 /// by the 150 % DPI scaling), scaled to 1920x1080 on the way in, x264
 /// ultrafast so a 4K desktop at 20 fps encodes in real time next to the game.
-/// Blocks for the duration; the game keeps rendering.
+/// Blocks for the duration; the game keeps rendering. Kept only when the game's
+/// window was in front when the clip began and when it ended (tmdrive::front).
 pub fn capture_video(file: &Path, seconds: f64, fps: u64) -> Result<(), String> {
+    tmdrive::front::guarded_capture(file, &|| capture_video_raw(file, seconds, fps))
+}
+
+fn capture_video_raw(file: &Path, seconds: f64, fps: u64) -> Result<(), String> {
     let win = super::game_path(file.to_str().ok_or("capture path is not utf-8")?)?;
     let ffmpeg = "/mnt/c/Users/vjeux/ffmpeg_extracted/ffmpeg-9.0.1-essentials_build/bin/ffmpeg.exe";
     let out = std::process::Command::new(ffmpeg)
