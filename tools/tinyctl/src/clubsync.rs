@@ -21,7 +21,9 @@
 //! `tmdrive run` hold that closes its game and releases the lock; nothing of the game outlives a phase.
 //!
 //! Nothing new = a no-op (tokens and two reads; exit 0). Anything not shipped = exit 1 with the reason
-//! per map. A box another session (or a person) holds = waited for up to `box_wait_s`, then exit 75.
+//! per map. A box another session holds, or a PERSON is using (keyboard, mouse or controller input within
+//! `idle_secs`, read by the box's own `inputidle.exe`; a parked game or an open window is not a person),
+//! = waited for up to `box_wait_s`, then exit 75.
 //!
 //! The command STARTS a detached worker (its own session, immune to a dropped bridge) and FOLLOWS its
 //! log; running the same command again while a worker runs attaches to it instead of starting a second.
@@ -91,6 +93,8 @@ struct Config {
     group: usize,
     box_allow: Vec<String>,
     idle_secs: f64,
+    inputidle: String,
+    inputidle_state: String,
     box_wait_s: u64,
     load_wait: String,
     launch_wait: String,
@@ -149,7 +153,9 @@ fn load_config(path: &Path) -> Result<Config, String> {
         group: get("group", "4").parse().unwrap_or(4).max(1),
         box_allow: get("box_allow", "").split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect(),
         idle_secs: get("idle_secs", "300").parse().unwrap_or(300.0),
-        box_wait_s: get("box_wait_s", "7200").parse().unwrap_or(7200),
+        inputidle: get("inputidle", "/mnt/c/Users/vjeux/inputidle.exe"),
+        inputidle_state: get("inputidle_state", "C:/Users/vjeux/inputidle-pad.txt"),
+        box_wait_s: get("box_wait_s", "21600").parse().unwrap_or(21600),
         load_wait: get("load_wait", "240"),
         launch_wait: get("launch_wait", "420"),
         tmdrive: get("tmdrive", &format!("{BOX_TOOLS}/tmdrive")),
@@ -462,9 +468,17 @@ fn tmdrive_status(tmdrive: &str) -> (bool, String) {
     }
 }
 
-/// The box free for a launch: no live hold, no Trackmania running (a game under no lock is vjeux's own:
-/// wait, never touch it), no foreign game, no person's window, no input in the last `idle_secs`.
-fn box_reasons(ctx: &Ctx) -> Vec<String> {
+/// The box free for a launch — vjeux's INPUT RULE (2026-10-04/05, 2026-10-19, and 2026-12-15: "We built an
+/// entire system so if the box is idle even if minecraft is up, we can take over"). Busy means:
+/// - a PERSON: keyboard, mouse or controller input within `idle_secs`, as the box's own `inputidle.exe`
+///   reads it (this run's own drive keypresses are discounted);
+/// - another session's live tmdrive hold (agents take turns);
+/// - a Trackmania.exe that is not this run's (a second game cannot run beside it; his is never killed).
+///
+/// A parked game or an open window is INFORMATION, never a veto: Minecraft sat idle on the box through the
+/// whole 2 h waits of Dec 13 and Dec 14 (no input in any reading), and the old window census held both runs.
+/// Returns (why the box is busy, what is open on it when it is free).
+fn box_reasons(ctx: &Ctx) -> (Vec<String>, String) {
     let mut why = Vec::new();
     let (free, line) = tmdrive_status(&ctx.cfg.tmdrive);
     if !free {
@@ -475,38 +489,45 @@ fn box_reasons(ctx: &Ctx) -> Vec<String> {
         Ok(_) => {}
         Err(e) => why.push(format!("process probe failed: {e}")),
     }
-    match crate::boxgate::census(&ctx.cfg.box_allow) {
-        Ok(c) => {
-            if !c.foreign.is_empty() {
-                why.push(format!("foreign game running: {}", c.foreign.join(", ")));
-            }
-            if !c.windows.is_empty() {
-                why.push(format!("a person's app has a window: {}", c.windows.iter().map(|(p, t)| format!("{p} ({t})")).collect::<Vec<_>>().join(", ")));
-            }
-            if let Some(idle) = c.idle_secs {
-                // our own drive's keypresses are not a person: input no newer than the end of our last
-                // check phase (idle age ≥ the time since then, 3 s of slack) is discounted
-                let ours = ctx.own_input.get().map(|t| idle + 3.0 >= t.elapsed().as_secs_f64()).unwrap_or(false);
-                if idle < ctx.cfg.idle_secs && !ours {
-                    why.push(format!("input on the box {idle:.0} s ago (a person at the PC; {:.0} s of quiet wanted)", ctx.cfg.idle_secs));
-                }
+    match crate::boxgate::input_reading(&ctx.cfg.inputidle, &ctx.cfg.inputidle_state, ctx.cfg.idle_secs) {
+        Ok(r) if r.free => {}
+        Ok(r) => {
+            // our own drive's keypresses are not a person: keyboard/mouse input no newer than the end of our
+            // last check phase (idle age ≥ the time since then, 3 s of slack), with no pad input and no
+            // pointer or foreground change in the reading, is discounted
+            let ours = !r.pad_busy && !r.moved && r.kbm_idle_s.zip(ctx.own_input.get()).map(|(idle, t)| idle + 3.0 >= t.elapsed().as_secs_f64()).unwrap_or(false);
+            if !ours {
+                why.push(format!("a person at the PC ({:.0} s of quiet wanted): {}", ctx.cfg.idle_secs, r.line));
             }
         }
-        Err(e) => why.push(format!("box census failed: {e}")),
+        Err(e) => why.push(format!("input check failed (an unknown box is never ours to take): {e}")),
     }
-    why
+    let mut open = String::new();
+    if why.is_empty() {
+        if let Ok(c) = crate::boxgate::census(&ctx.cfg.box_allow) {
+            let mut apps: Vec<String> = c.foreign.clone();
+            apps.extend(c.windows.iter().map(|(p, t)| format!("{p} ({t})")));
+            open = apps.join(", ");
+        }
+    }
+    (why, open)
 }
 
 fn wait_for_box(ctx: &Ctx, what: &str) -> Result<(), String> {
     let t0 = Instant::now();
     let mut last = String::new();
     loop {
-        let why = box_reasons(ctx);
+        let (why, _) = box_reasons(ctx);
         if why.is_empty() {
             // free twice, 20 s apart (a session releasing between two loads is not free)
             std::thread::sleep(Duration::from_secs(20));
-            if box_reasons(ctx).is_empty() {
-                ctx.log(&format!("box free for {what}"));
+            let (again, open) = box_reasons(ctx);
+            if again.is_empty() {
+                if open.is_empty() {
+                    ctx.log(&format!("box free for {what}"));
+                } else {
+                    ctx.log(&format!("box free for {what}: nobody's input for {:.0} s — taking over (open but idle: {open})", ctx.cfg.idle_secs));
+                }
                 return Ok(());
             }
             continue;
