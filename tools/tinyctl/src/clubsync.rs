@@ -15,7 +15,9 @@
 //! (`bake-copies`) → editor lightmap (`lightmap-run`, groups of N maps per game, a REDUCED retry for a
 //! crashed bake) → gates (size cap, filetime word, genealogy census) → client start check = a real
 //! play-load with frames (`lightmap-run --check-only`) → `publish-batch` (its own gate again, md5
-//! readback) → the playlists in source order (never shorter than before). Every game phase is one
+//! readback) → the playlists in source order (a map leaves a playlist only when its source left the source
+//! campaign — GranaDy's re-upload of "13 Falls at Nyco's" under a new uid, 2026-12-15 — at most
+//! `MAX_RETIRED` sources per run). Every game phase is one
 //! `tmdrive run` hold that closes its game and releases the lock; nothing of the game outlives a phase.
 //!
 //! Nothing new = a no-op (tokens and two reads; exit 0). Anything not shipped = exit 1 with the reason
@@ -686,6 +688,9 @@ fn work(ctx: &Ctx) -> Result<i32, String> {
         ctx.log(&format!("campaign {} ({}): {} maps live", v.campaign, camps[vi], pl.len()));
         playlists.push(pl);
     }
+    // sources seen before that the source campaign no longer holds: their variants leave our playlists
+    // (not on --dry-run / --no-publish, which change nothing on Nadeo)
+    let retired = retired_sources(ctx, &srcs, ctx.dry_run || ctx.no_publish);
     // the plan
     let state_path = ctx.p("state/maps.tsv");
     let mut state = read_tsv(&state_path);
@@ -725,7 +730,24 @@ fn work(ctx: &Ctx) -> Result<i32, String> {
     }
     if jobs.is_empty() {
         ctx.log("NOTHING NEW: every source map's variants are live and current — no-op");
-        let summary = summarize(ctx, &srcs, &camps, &playlists, &[], &state);
+        // the playlist step still runs: a source that left the source campaign (a re-upload under a new
+        // uid, 2026-12-15) must leave our playlists even on a day with nothing to build
+        let finals = if ctx.dry_run {
+            playlists.clone()
+        } else {
+            let (fins, errs) = sync_playlists(ctx, &srcs, &camps, &playlists, &retired);
+            if errs.iter().any(|e| e.is_some()) {
+                // the summary keeps the start-of-run playlist of a variant whose step failed; the exit says so
+                let finals: Vec<Vec<String>> = fins.into_iter().zip(errs.iter()).enumerate().map(|(vi, (f, e))| if e.is_some() { playlists[vi].clone() } else { f }).collect();
+                let summary = summarize(ctx, &srcs, &camps, &finals, &[], &state, &retired);
+                let _ = std::fs::write(ctx.p("state/last-run.txt"), &summary);
+                print!("{summary}");
+                ctx.log("playlist step FAILED for a campaign (see above) — exit 1; the next run retries it");
+                return Ok(EXIT_NOT_SHIPPED);
+            }
+            fins
+        };
+        let summary = summarize(ctx, &srcs, &camps, &finals, &[], &state, &retired);
         let _ = std::fs::write(ctx.p("state/last-run.txt"), &summary);
         print!("{summary}");
         return Ok(0);
@@ -750,48 +772,7 @@ fn work(ctx: &Ctx) -> Result<i32, String> {
     } else {
         publish_all(ctx, &srcs, &camps, &mut jobs)?;
     }
-    // the playlists in source order, verified. A failure here (a token, a Nadeo answer) no longer aborts the
-    // run before its state write: the variant's maps are marked with the reason, and the next run re-checks
-    // (20261209-172540: a 502 here left three uploaded maps with no record)
-    let tok2 = ensure_tokens(ctx);
-    let auth_live = tok2.as_ref().map(|t| format!("Authorization: {}", t.live)).unwrap_or_default();
-    let mut finals: Vec<Vec<String>> = Vec::new();
-    let mut playlist_err: Vec<Option<String>> = vec![None; cfg.variants.len()];
-    for (vi, v) in cfg.variants.iter().enumerate() {
-        if camps[vi].is_empty() {
-            finals.push(Vec::new());
-            continue;
-        }
-        let step = || -> Result<Vec<String>, String> {
-            if let Err(e) = &tok2 {
-                return Err(format!("tokens: {e}"));
-            }
-            let cur = crate::nadeo::campaign_playlist(&auth_live, &cfg.club, &camps[vi])?;
-            let order: Vec<String> = srcs.iter().filter_map(|s| v.expected_uid(&s.uid)).filter(|u| cur.contains(u)).collect();
-            let mut desired = order.clone();
-            desired.extend(cur.iter().filter(|u| !order.contains(u)).cloned());
-            let before: BTreeSet<&String> = cur.iter().collect();
-            let after: BTreeSet<&String> = desired.iter().collect();
-            if desired != cur && after.is_superset(&before) && desired.len() >= cur.len() {
-                crate::nadeo::campaign_set(&auth_live, &cfg.club, &camps[vi], &v.campaign, &desired)?;
-                ctx.log(&format!("campaign {}: playlist reordered to the source order ({} maps)", v.campaign, desired.len()));
-            }
-            crate::nadeo::campaign_playlist(&auth_live, &cfg.club, &camps[vi])
-        };
-        match step() {
-            Ok(fin) => {
-                if fin.len() < playlists[vi].len() {
-                    ctx.log(&format!("WARNING: campaign {} has {} maps, fewer than the {} at the start of the run", v.campaign, fin.len(), playlists[vi].len()));
-                }
-                finals.push(fin);
-            }
-            Err(e) => {
-                ctx.log(&format!("campaign {}: playlist step FAILED: {}", v.campaign, one_line(&e)));
-                playlist_err[vi] = Some(one_line(&e));
-                finals.push(Vec::new());
-            }
-        }
-    }
+    let (finals, playlist_err) = sync_playlists(ctx, &srcs, &camps, &playlists, &retired);
     for j in jobs.iter_mut() {
         if j.fail.is_none() {
             if let Some(e) = &playlist_err[j.v] {
@@ -831,12 +812,106 @@ fn work(ctx: &Ctx) -> Result<i32, String> {
     }
     state.sort_by(|a, b| (a.get("idx"), a.get("variant")).cmp(&(b.get("idx"), b.get("variant"))));
     write_tsv(&state_path, &["idx", "src_uid", "src_name", "src_timestamp", "src_md5", "variant", "uid", "name", "status", "file", "bytes", "md5", "lightmap", "start", "census", "laps", "filetime", "publish", "map_id", "run", "note", "last_failure"], &state)?;
-    let summary = summarize(ctx, &srcs, &camps, &finals, &jobs, &state);
+    let summary = summarize(ctx, &srcs, &camps, &finals, &jobs, &state, &retired);
     let _ = std::fs::write(ctx.p("state/last-run.txt"), &summary);
     let _ = std::fs::write(ctx.run.join("summary.txt"), &summary);
     print!("{summary}");
     let bad = jobs.iter().filter(|j| j.fail.is_some()).count();
     Ok(if bad == 0 { 0 } else { EXIT_NOT_SHIPPED })
+}
+
+/// At most this many sources may leave the source campaign in one run; more reads as a bad source answer
+/// (a truncated playlist), and nothing is retired.
+const MAX_RETIRED: usize = 2;
+
+/// Sources seen before (`state/sources.tsv`) that the source campaign no longer holds: (idx, uid, name).
+/// GranaDy re-uploaded "13 Falls at Nyco's" on 2026-12-15: a new uid at the old position, the old uid gone
+/// from his playlist. Mirroring him means our variants of the old uid leave our playlists too (the map
+/// records stay on Nadeo). `dry` (--dry-run / --no-publish) only reports them.
+fn retired_sources(ctx: &Ctx, srcs: &[Src], dry: bool) -> Vec<(String, String, String)> {
+    let gone: Vec<(String, String, String)> = read_tsv(&ctx.p("state/sources.tsv"))
+        .iter()
+        .filter_map(|r| {
+            let uid = r.get("uid")?;
+            (!uid.is_empty() && !srcs.iter().any(|s| &s.uid == uid)).then(|| (r.get("idx").cloned().unwrap_or_default(), uid.clone(), r.get("name").cloned().unwrap_or_default()))
+        })
+        .collect();
+    let list = gone.iter().map(|(i, u, n)| format!("{i} {n} ({u})")).collect::<Vec<_>>().join(", ");
+    if gone.len() > MAX_RETIRED {
+        ctx.log(&format!("WARNING: the source campaign no longer holds {} sources seen before ({list}) — more than {MAX_RETIRED} at once looks like a bad source answer: nothing is retired", gone.len()));
+        return Vec::new();
+    }
+    if !gone.is_empty() {
+        ctx.log(&format!("{}left the source campaign: {list} — its variants {}", if dry { "(dry) " } else { "" }, if dry { "would leave our playlists" } else { "leave our playlists" }));
+    }
+    if dry {
+        Vec::new()
+    } else {
+        gone
+    }
+}
+
+/// The playlist a variant's campaign should hold: our maps in the source order (`order`, already limited
+/// to the uids the campaign holds), then whatever else it holds that is not ours, minus `retired`.
+fn desired_playlist(order: &[String], cur: &[String], retired: &BTreeSet<String>) -> Vec<String> {
+    let mut d: Vec<String> = order.iter().filter(|u| !retired.contains(*u)).cloned().collect();
+    d.extend(cur.iter().filter(|u| !order.contains(u) && !retired.contains(*u)).cloned());
+    d
+}
+
+/// The playlists in source order, verified, with the variants of retired sources taken out. A failure here
+/// (a token, a Nadeo answer) does not abort the run before its state write: the variant's maps are marked
+/// with the reason, and the next run re-checks (20261209-172540: a 502 here left three uploaded maps with
+/// no record). Nothing but a retired source's variant ever leaves a playlist.
+fn sync_playlists(ctx: &Ctx, srcs: &[Src], camps: &[String], playlists: &[Vec<String>], retired: &[(String, String, String)]) -> (Vec<Vec<String>>, Vec<Option<String>>) {
+    let cfg = &ctx.cfg;
+    let tok2 = ensure_tokens(ctx);
+    let auth_live = tok2.as_ref().map(|t| format!("Authorization: {}", t.live)).unwrap_or_default();
+    let mut finals: Vec<Vec<String>> = Vec::new();
+    let mut playlist_err: Vec<Option<String>> = vec![None; cfg.variants.len()];
+    for (vi, v) in cfg.variants.iter().enumerate() {
+        if camps[vi].is_empty() {
+            finals.push(Vec::new());
+            continue;
+        }
+        let retired_v: BTreeSet<String> = retired.iter().filter_map(|(_, uid, _)| v.expected_uid(uid)).collect();
+        let step = || -> Result<(Vec<String>, usize), String> {
+            if let Err(e) = &tok2 {
+                return Err(format!("tokens: {e}"));
+            }
+            let cur = crate::nadeo::campaign_playlist(&auth_live, &cfg.club, &camps[vi])?;
+            let order: Vec<String> = srcs.iter().filter_map(|s| v.expected_uid(&s.uid)).filter(|u| cur.contains(u)).collect();
+            let desired = desired_playlist(&order, &cur, &retired_v);
+            let gone: Vec<&String> = cur.iter().filter(|u| retired_v.contains(*u)).collect();
+            let kept: BTreeSet<&String> = cur.iter().filter(|u| !retired_v.contains(*u)).collect();
+            let after: BTreeSet<&String> = desired.iter().collect();
+            let mut dropped = 0;
+            if desired != cur && after.is_superset(&kept) {
+                crate::nadeo::campaign_set(&auth_live, &cfg.club, &camps[vi], &v.campaign, &desired)?;
+                dropped = gone.len();
+                if dropped > 0 {
+                    ctx.log(&format!("campaign {}: {} map(s) of retired sources left the playlist ({}); {} maps in the source order", v.campaign, dropped, gone.iter().map(|u| u.as_str()).collect::<Vec<_>>().join(", "), desired.len()));
+                } else {
+                    ctx.log(&format!("campaign {}: playlist reordered to the source order ({} maps)", v.campaign, desired.len()));
+                }
+            }
+            Ok((crate::nadeo::campaign_playlist(&auth_live, &cfg.club, &camps[vi])?, dropped))
+        };
+        match step() {
+            Ok((fin, dropped)) => {
+                if fin.len() + dropped < playlists[vi].len() {
+                    ctx.log(&format!("WARNING: campaign {} has {} maps, fewer than the {} at the start of the run less the {dropped} retired", v.campaign, fin.len(), playlists[vi].len()));
+                }
+                finals.push(fin);
+            }
+            Err(e) => {
+                ctx.log(&format!("campaign {}: playlist step FAILED: {}", v.campaign, one_line(&e)));
+                playlist_err[vi] = Some(one_line(&e));
+                finals.push(Vec::new());
+            }
+        }
+    }
+    (finals, playlist_err)
 }
 
 fn fail(j: &mut Job, why: String) {
@@ -1267,7 +1342,7 @@ fn publish_all(ctx: &Ctx, srcs: &[Src], camps: &[String], jobs: &mut [Job]) -> R
     Ok(())
 }
 
-fn summarize(ctx: &Ctx, srcs: &[Src], camps: &[String], playlists: &[Vec<String>], jobs: &[Job], state: &[Row]) -> String {
+fn summarize(ctx: &Ctx, srcs: &[Src], camps: &[String], playlists: &[Vec<String>], jobs: &[Job], state: &[Row], retired: &[(String, String, String)]) -> String {
     let cfg = &ctx.cfg;
     let mut out = format!("ALTERED BIG CUP SYNC — run {} finished {}\n", ctx.stamp, utc(now_s()));
     for (vi, v) in cfg.variants.iter().enumerate() {
@@ -1299,8 +1374,37 @@ fn summarize(ctx: &Ctx, srcs: &[Src], camps: &[String], playlists: &[Vec<String>
             out.push_str(&format!("{:<4} {:<28} {:<5} {:<28} {:<13} {:<10} {:<15} {:<14} {}\n", s.nn(), s.name.chars().take(28).collect::<String>(), v.tag, uid, status, bytes, lm.chars().take(15).collect::<String>(), start.chars().take(14).collect::<String>(), detail));
         }
     }
+    for (idx, uid, name) in retired {
+        out.push_str(&format!("{:<4} {:<28} retired: left the source campaign ({uid}); its variants are out of our playlists\n", idx, name.chars().take(28).collect::<String>()));
+    }
     let shipped = jobs.iter().filter(|j| j.fail.is_none()).count();
     let failed = jobs.iter().filter(|j| j.fail.is_some()).count();
     out.push_str(&format!("RESULT: {live}/{total} variant maps live; {shipped} shipped this run; {failed} not shipped{}\n", if failed > 0 { " — exit 1" } else { "" }));
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::desired_playlist;
+    use std::collections::BTreeSet;
+
+    fn s(v: &[&str]) -> Vec<String> {
+        v.iter().map(|x| x.to_string()).collect()
+    }
+
+    #[test]
+    fn a_retired_source_leaves_the_playlist_and_the_rest_follows_the_source_order() {
+        // 2026-12-15: GranaDy re-uploaded map 6 under a new uid; the run appended our new6 at the end
+        let cur = s(&["a", "b", "old6", "c", "manual", "new6"]);
+        let order = s(&["a", "b", "new6", "c"]);
+        let retired: BTreeSet<String> = s(&["old6"]).into_iter().collect();
+        assert_eq!(desired_playlist(&order, &cur, &retired), s(&["a", "b", "new6", "c", "manual"]));
+    }
+
+    #[test]
+    fn with_nothing_retired_nothing_leaves_and_extras_keep_their_order() {
+        let cur = s(&["a", "old6", "c", "manual", "new6", "b"]);
+        let order = s(&["a", "b", "new6", "c"]);
+        assert_eq!(desired_playlist(&order, &cur, &BTreeSet::new()), s(&["a", "b", "new6", "c", "old6", "manual"]));
+    }
 }
