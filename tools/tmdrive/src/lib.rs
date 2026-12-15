@@ -342,6 +342,56 @@ pub fn game_pid(host: &Host) -> Option<u32> {
     None
 }
 
+/// The game's pid as ONE READ of the process table: `Some(Some(pid))` a game,
+/// `Some(None)` definitely no game, `None` no answer at all (tasklist printed
+/// nothing: WSL interop down, or a slow bridge). [`game_pid`] folds the last
+/// two together; a settle loop must not, or one failed read resets it
+/// (2026-12-15).
+pub fn game_pid_read(host: &Host) -> Option<Option<u32>> {
+    let out = host
+        .read_cmd(&format!(
+            "{} /FI \"IMAGENAME eq Trackmania.exe\" /NH /FO CSV 2>/dev/null || true",
+            system32("tasklist.exe")
+        ))
+        .ok()?;
+    parse_game_pid(&out)
+}
+
+fn parse_game_pid(out: &str) -> Option<Option<u32>> {
+    for line in out.lines() {
+        if !line.contains("Trackmania.exe") {
+            continue;
+        }
+        if let Some(pid) = line.split(',').nth(1).and_then(|p| p.trim().trim_matches('"').parse().ok()) {
+            return Some(Some(pid));
+        }
+    }
+    // "INFO: No tasks are running which match the specified criteria."
+    if out.contains("INFO:") {
+        Some(None)
+    } else {
+        None
+    }
+}
+
+/// Is any part of the game's launch chain alive: the game itself, or the
+/// Ubisoft launcher that brings the real game up after the start-up hand-off?
+/// `None`: the process table gave no answer.
+pub fn launch_chain_alive(host: &Host) -> Option<bool> {
+    let out = host
+        .read_cmd(&format!("{} /NH /FO CSV 2>/dev/null || true", system32("tasklist.exe")))
+        .ok()?;
+    chain_alive_from(&out)
+}
+
+fn chain_alive_from(out: &str) -> Option<bool> {
+    if out.trim().is_empty() {
+        return None;
+    }
+    let low = out.to_lowercase();
+    Some(low.contains("\"trackmania.exe\"") || low.contains("\"ubisoftgamelauncher.exe\""))
+}
+
 /// Is an agentcloud session still running?
 ///
 /// `None` means "cannot tell" — no CLI, a timeout, an unexpected answer — and
@@ -915,5 +965,31 @@ pub fn wait_until_free(host: &Host, session_id: &str, timeout_s: u64) -> Result<
             }
         }
         std::thread::sleep(std::time::Duration::from_secs(2));
+    }
+}
+
+#[cfg(test)]
+mod process_read_tests {
+    use super::*;
+
+    #[test]
+    fn one_tasklist_read_has_three_answers() {
+        assert_eq!(parse_game_pid("\"Trackmania.exe\",\"30120\",\"Console\",\"1\",\"612,004 K\"\r\n"), Some(Some(30120)));
+        assert_eq!(parse_game_pid("INFO: No tasks are running which match the specified criteria.\r\n"), Some(None));
+        assert_eq!(parse_game_pid(""), None, "no output is no answer, not 'no game'");
+    }
+
+    #[test]
+    fn the_launch_chain_is_the_game_or_the_ubisoft_launcher() {
+        let table = "\"steam.exe\",\"6988\",\"Console\",\"1\",\"80,000 K\"\r\n";
+        assert_eq!(chain_alive_from(table), Some(false));
+        let launcher = format!("{table}\"UbisoftGameLauncher.exe\",\"34152\",\"Console\",\"1\",\"9,000 K\"\r\n");
+        assert_eq!(chain_alive_from(&launcher), Some(true));
+        let game = format!("{table}\"Trackmania.exe\",\"77776\",\"Console\",\"1\",\"900,000 K\"\r\n");
+        assert_eq!(chain_alive_from(&game), Some(true));
+        // upc.exe stays up between games; it is not the chain.
+        let upc = format!("{table}\"upc.exe\",\"107272\",\"Console\",\"1\",\"50,000 K\"\r\n");
+        assert_eq!(chain_alive_from(&upc), Some(false));
+        assert_eq!(chain_alive_from("  \r\n"), None);
     }
 }

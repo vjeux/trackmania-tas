@@ -123,9 +123,99 @@ fn openplanet_ready(host: &crate::Host, pid: u32) -> OpState {
 /// Openplanet finished starting rather than stalling on the Nadeo login.
 /// A stalled login is RETRIED, because the game it produces dies minutes later
 /// for no visible reason.
+/// The longest one launch attempt waits, in seconds (2026-12-15); the
+/// environment variable [`LAUNCH_ATTEMPT_ENV`] overrides it.
+///
+/// A cold start on the render box measured about 4.5 min: Steam's
+/// RunningInstallScript waits ~2m20s on a UAC prompt nobody answers, the
+/// process Steam starts then hands off to the real game about two minutes
+/// later, then Openplanet starts. The old 240 s attempt ended inside the
+/// hand-off, and its retry killed the chain and started the install-script
+/// wait again: three attempts, no game.
+pub const LAUNCH_ATTEMPT_S: u64 = 480;
+
+/// Overrides [`LAUNCH_ATTEMPT_S`] (whole seconds, at least 30).
+pub const LAUNCH_ATTEMPT_ENV: &str = "TMDRIVE_LAUNCH_ATTEMPT_S";
+
+fn attempt_cap_s() -> u64 {
+    attempt_cap_from(std::env::var(LAUNCH_ATTEMPT_ENV).ok())
+}
+
+fn attempt_cap_from(env: Option<String>) -> u64 {
+    env.and_then(|v| v.trim().parse::<u64>().ok())
+        .filter(|&s| s >= 30)
+        .unwrap_or(LAUNCH_ATTEMPT_S)
+}
+
+/// What a launch attempt does first.
+#[derive(Debug, PartialEq, Eq)]
+enum Step {
+    /// Ask Steam for the game.
+    Launch,
+    /// Part of the previous attempt's chain is still alive (the game, or the
+    /// Ubisoft launcher about to bring it up): wait on it. Never kill it, and
+    /// never launch over it.
+    WaitOnChain,
+}
+
+fn next_step(attempt: u32, chain_alive: Option<bool>) -> Step {
+    match (attempt, chain_alive) {
+        (1, _) => Step::Launch,
+        (_, Some(false)) => Step::Launch,
+        // Alive, or no answer from the process table: launching again over a
+        // chain that may still be delivering is what failed on 2026-12-15.
+        _ => Step::WaitOnChain,
+    }
+}
+
+/// The three-equal-looks settle as a state machine. One failed read of the
+/// process table is tolerated (it neither counts nor resets); a second in a
+/// row resets, as a look with no game does.
+#[derive(Default)]
+struct Settler {
+    pid: Option<u32>,
+    hits: u32,
+    failed: u32,
+}
+
+impl Settler {
+    fn observe(&mut self, read: Option<Option<u32>>) -> Option<u32> {
+        match read {
+            None => {
+                self.failed += 1;
+                if self.failed >= 2 {
+                    self.pid = None;
+                    self.hits = 0;
+                }
+                return None;
+            }
+            Some(look) => {
+                self.failed = 0;
+                match look {
+                    Some(p) if Some(p) == self.pid => self.hits += 1,
+                    Some(p) => {
+                        self.pid = Some(p);
+                        self.hits = 1;
+                    }
+                    None => {
+                        self.pid = None;
+                        self.hits = 0;
+                    }
+                }
+            }
+        }
+        if self.hits >= 3 {
+            self.pid
+        } else {
+            None
+        }
+    }
+}
+
 pub fn launch(lock: &GameLock, timeout_s: u64) -> Result<u32> {
     let install = crate::install::resolve_install(&lock.host)?;
     eprintln!("tmdrive: driving {}", install.summary());
+    let per_attempt = timeout_s.min(attempt_cap_s());
 
     if let Some(pid) = crate::game_pid(&lock.host) {
         // A game this call did not start: it must be the resolved install's,
@@ -162,47 +252,84 @@ pub fn launch(lock: &GameLock, timeout_s: u64) -> Result<u32> {
             }
             OpState::Stalled => {}
         }
-        eprintln!("tmdrive: the running game is stalled in Openplanet startup — restarting it");
-        kill_with_launcher(lock)?;
-        wait_gone(lock, 30);
+        // Stalled at the Nadeo login, and not started by this launch: such a
+        // game exits on its own within minutes. It is waited out, never killed
+        // (2026-12-15: nothing is killed while the chain lives).
+        eprintln!(
+            "tmdrive: the running game (pid {pid}) is stalled in Openplanet startup and this launch \
+             did not start it: waiting up to {per_attempt}s for it to exit on its own (not killed)"
+        );
+        if !wait_chain_gone(lock, per_attempt) {
+            return Err(Error::Op(format!(
+                "the stalled game (pid {pid}) or its launcher is still running after {per_attempt}s. \
+                 This launch did not start it, so it was not killed; launch again once it is gone."
+            )));
+        }
     }
 
     let mut last = String::new();
     for attempt in 1..=3u32 {
-        lock.host
-            .read_cmd(&format!(
-                "{}/Windows/explorer.exe 'steam://rungameid/{STEAM_APP_ID}' >/dev/null 2>&1 || true",
-                drive_c()
-            ))
-            .map_err(Error::Op)?;
+        // RETRY ONLY ONCE THE WHOLE CHAIN IS GONE (2026-12-15). A failed attempt
+        // used to kill the game and launcher by name and ask Steam again; on a
+        // cold box that killed a chain two minutes from delivering the game and
+        // restarted Steam's 2-minute install-script wait, three times over.
+        match next_step(attempt, crate::launch_chain_alive(&lock.host)) {
+            Step::Launch => {
+                lock.host
+                    .read_cmd(&format!(
+                        "{}/Windows/explorer.exe 'steam://rungameid/{STEAM_APP_ID}' >/dev/null 2>&1 || true",
+                        drive_c()
+                    ))
+                    .map_err(Error::Op)?;
+            }
+            Step::WaitOnChain => eprintln!(
+                "tmdrive: attempt {attempt}: the launch chain (Trackmania or the Ubisoft launcher) is still \
+                 alive; waiting on it instead of killing it or launching over it"
+            ),
+        }
 
-        match launch_settle(lock, &install, timeout_s.min(240), attempt) {
+        match launch_settle(lock, &install, per_attempt, attempt) {
             Ok(pid) => return Ok(pid),
             // The wrong install came up: relaunching would start it again.
             Err(Settle::Fatal(e)) => return Err(e),
             Err(Settle::Retry(e)) => {
                 last = e;
                 eprintln!("tmdrive: launch attempt {attempt} failed: {last}");
-                let _ = kill_with_launcher(lock);
-                wait_gone(lock, 30);
             }
         }
     }
-    Err(Error::Op(format!("the game would not start after 3 attempts: {last}")))
+    let left = match crate::launch_chain_alive(&lock.host) {
+        Some(true) => " The launch chain is still alive and was left running; nothing was killed.",
+        _ => "",
+    };
+    Err(Error::Op(format!(
+        "the game would not start in 3 attempts of up to {per_attempt}s: {last}.{left}"
+    )))
 }
 
 /// How a launch attempt ended, when it did not end with a usable game.
 enum Settle {
-    /// Worth another attempt (no process, a stalled Openplanet login).
+    /// Worth another attempt (no process, a stalled Openplanet login). The next
+    /// attempt waits on a chain that is still alive, or launches again once it
+    /// is gone.
     Retry(String),
     /// Not worth one: the game that came up is not the resolved install's.
     Fatal(Error),
 }
 
-fn wait_gone(lock: &GameLock, secs: u64) {
+/// Wait for the whole launch chain to be gone; `false` when it is still alive
+/// (or unreadable) at the deadline.
+fn wait_chain_gone(lock: &GameLock, secs: u64) -> bool {
     let deadline = crate::now_s() + secs;
-    while crate::game_pid(&lock.host).is_some() && crate::now_s() < deadline {
-        std::thread::sleep(std::time::Duration::from_secs(1));
+    loop {
+        if crate::launch_chain_alive(&lock.host) == Some(false) {
+            return true;
+        }
+        if crate::now_s() >= deadline {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        lock.renew();
     }
 }
 
@@ -215,28 +342,15 @@ fn launch_settle(
     attempt: u32,
 ) -> std::result::Result<u32, Settle> {
     let deadline = crate::now_s() + timeout_s;
-    let mut stable_pid: Option<u32> = None;
-    let mut stable_hits = 0;
+    let mut settler = Settler::default();
     let pid = loop {
         // Not the first pid we see: Trackmania hands off during startup (the
         // process Steam starts registers with Ubisoft Connect and exits, and
         // the launcher spawns the real game). Binding the first pid bound the
         // bootstrapper, and seconds later the lock believed its game had died.
-        match crate::game_pid(&lock.host) {
-            Some(p) if Some(p) == stable_pid => {
-                stable_hits += 1;
-                if stable_hits >= 3 {
-                    break p;
-                }
-            }
-            Some(p) => {
-                stable_pid = Some(p);
-                stable_hits = 1;
-            }
-            None => {
-                stable_pid = None;
-                stable_hits = 0;
-            }
+        // One failed read of the process table does not reset the count.
+        if let Some(p) = settler.observe(crate::game_pid_read(&lock.host)) {
+            break p;
         }
         if crate::now_s() >= deadline {
             return Err(Settle::Retry(format!("no game process settled within {timeout_s}s")));
@@ -739,5 +853,70 @@ mod op_state_tests {
     #[test]
     fn this_games_session_short_of_the_loop_is_stalled() {
         assert_eq!(op_state(&session(77776, "[        Platform] [  LOG] [14:05:02.000]  Initializing meta...\n"), 77776), OpState::Stalled);
+    }
+}
+
+#[cfg(test)]
+mod launch_tests {
+    use super::*;
+
+    #[test]
+    fn the_attempt_cap_defaults_to_480_s_and_the_environment_overrides_it() {
+        assert_eq!(attempt_cap_from(None), 480);
+        assert_eq!(attempt_cap_from(Some("600".into())), 600);
+        assert_eq!(attempt_cap_from(Some(" 300 ".into())), 300);
+        assert_eq!(attempt_cap_from(Some("5".into())), 480, "a cap under 30 s is refused");
+        assert_eq!(attempt_cap_from(Some("soon".into())), 480);
+    }
+
+    #[test]
+    fn a_retry_waits_on_a_live_chain_and_launches_only_once_it_is_gone() {
+        assert_eq!(next_step(1, Some(true)), Step::Launch, "the first attempt always asks Steam");
+        assert_eq!(next_step(2, Some(true)), Step::WaitOnChain);
+        assert_eq!(next_step(2, None), Step::WaitOnChain, "no answer is not 'gone'");
+        assert_eq!(next_step(3, Some(false)), Step::Launch);
+    }
+
+    #[test]
+    fn the_settle_needs_three_equal_looks() {
+        let mut s = Settler::default();
+        assert_eq!(s.observe(Some(Some(5))), None);
+        assert_eq!(s.observe(Some(Some(5))), None);
+        assert_eq!(s.observe(Some(Some(5))), Some(5));
+        let mut s = Settler::default();
+        s.observe(Some(Some(5)));
+        s.observe(Some(Some(6)));
+        assert_eq!(s.observe(Some(Some(6))), None, "a new pid starts the count again");
+        assert_eq!(s.observe(Some(Some(6))), Some(6));
+    }
+
+    #[test]
+    fn the_settle_tolerates_one_failed_read() {
+        let mut s = Settler::default();
+        s.observe(Some(Some(30120)));
+        s.observe(Some(Some(30120)));
+        assert_eq!(s.observe(None), None, "a failed read neither counts nor resets");
+        assert_eq!(s.observe(Some(Some(30120))), Some(30120));
+    }
+
+    #[test]
+    fn two_failed_reads_in_a_row_reset_the_settle() {
+        let mut s = Settler::default();
+        s.observe(Some(Some(30120)));
+        s.observe(Some(Some(30120)));
+        s.observe(None);
+        s.observe(None);
+        assert_eq!(s.observe(Some(Some(30120))), None);
+        assert_eq!(s.observe(Some(Some(30120))), None);
+        assert_eq!(s.observe(Some(Some(30120))), Some(30120));
+    }
+
+    #[test]
+    fn a_look_with_no_game_resets_the_settle() {
+        let mut s = Settler::default();
+        s.observe(Some(Some(7)));
+        s.observe(Some(Some(7)));
+        s.observe(Some(None));
+        assert_eq!(s.observe(Some(Some(7))), None);
     }
 }

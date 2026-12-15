@@ -22,7 +22,10 @@ HOLDS THE LOCK
   run --purpose P -- CMD...     hold the box for the whole of CMD (use this for
                                 multi-step work: the lock renews automatically
                                 and is released when CMD exits)
-  launch [--timeout S]          start the game and wait for the process
+  launch [--timeout S]          start the game and wait until it is usable (up to S
+                                per attempt, default 480; TMDRIVE_LAUNCH_ATTEMPT_S caps
+                                it). A failed attempt never kills the launch chain: it
+                                waits on it, and asks Steam again only once it is gone
   kill                          stop the game
   playmap PATH                  load a map
   input KEYS [--hold MS]        send key input
@@ -166,7 +169,7 @@ fn main() {
         }
 
         "launch" => with_lock(&host, &purpose, &args, |l| {
-            let pid = ops::launch(l, num(&args, "--timeout", 300))?;
+            let pid = ops::launch(l, num(&args, "--timeout", ops::LAUNCH_ATTEMPT_S))?;
             println!("game pid {pid}");
             Ok(())
         }),
