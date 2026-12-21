@@ -154,6 +154,10 @@ impl Engine {
         self.roots[0].from
     }
 
+    pub fn root_pid(&self, i: usize) -> i32 {
+        self.roots[i].srv.lock().unwrap().pid()
+    }
+
     pub fn door(&self, i: usize) -> Result<Door, String> {
         let tree = Tree::new(&self.work.join(format!("d{i}")))?;
         let sock = tree.sock_path();

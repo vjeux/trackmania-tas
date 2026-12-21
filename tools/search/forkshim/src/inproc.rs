@@ -1,0 +1,391 @@
+//! IN-PROCESS SAVESTATES: a worker that saves and restores the engine inside
+//! one process, so a branch costs a memcpy and not a fork.
+//!
+//! A fork child is single-threaded and, between two entries of the tick
+//! function, everything the simulation is made of is the memory it wrote since
+//! the fork, plus its stack. Measured: ~110 pages after 15 s of driving, against
+//! 38 000 the fork has to duplicate.
+//!
+//! * All private writable memory is made read-only once. The first write to a
+//!   page faults, the handler keeps a copy of the page as it was (its BASE) and
+//!   opens it. A page is opened once per process, then never faults again.
+//! * A state is: the open pages, the stack from the hook to its top, and rsp.
+//! * Every worker is forked from the SAME stopped root, so addresses and base
+//!   pages agree and a state saved by one worker restores in any other.
+//! * The controller runs on a stack of its own and switches to the engine's.
+//!   It never touches the libc heap, which is part of what it restores.
+
+use super::*;
+use std::sync::atomic::AtomicU32;
+
+#[path = "../../forkoracle/src/inproc_wire.rs"]
+pub mod wire;
+use wire::*;
+
+extern "C" {
+    fn sigaltstack(ss: *const StackT, old: *mut StackT) -> c_int;
+    fn syscall(n: i64, ...) -> i64;
+    fn mallopt(p: c_int, v: c_int) -> c_int;
+    fn malloc(n: usize) -> *mut c_void;
+    fn free(p: *mut c_void);
+}
+#[repr(C)]
+struct StackT {
+    sp: *mut c_void,
+    flags: c_int,
+    size: usize,
+}
+
+const MAXU: usize = 4096;
+const MAXR: usize = 128;
+
+struct Worker {
+    engine_rsp: usize,
+    ctl_rsp: usize,
+    left: u32,
+    ran: u32,
+    fell: bool,
+    trace: *mut Res,
+    hdr: *mut Header,
+    stack_top: usize,
+    index: usize,
+    nreg: usize,
+    reg: [(usize, usize, usize); MAXR],
+    /// dense page number -> index in the open list, plus one
+    loc: *mut u32,
+    n: usize,
+    addr: [usize; MAXU],
+    mark: [u32; MAXU],
+    epoch: u32,
+    base: *mut u8,
+    base_stack: *mut u8,
+    base_rsp: usize,
+}
+
+static W: AtomicUsize = AtomicUsize::new(0);
+
+#[inline]
+unsafe fn w() -> &'static mut Worker {
+    &mut *(W.load(Ordering::Relaxed) as *mut Worker)
+}
+
+pub fn active() -> bool {
+    W.load(Ordering::Relaxed) != 0
+}
+
+#[unsafe(naked)]
+unsafe extern "C" fn swtch(_from: *mut usize, _to: usize) {
+    core::arch::naked_asm!(
+        "push rbp", "push rbx", "push r12", "push r13", "push r14", "push r15",
+        "sub rsp, 8", "stmxcsr [rsp]", "fnstcw [rsp + 4]",
+        "mov [rdi], rsp",
+        "mov rsp, rsi",
+        "ldmxcsr [rsp]", "fldcw [rsp + 4]", "add rsp, 8",
+        "pop r15", "pop r14", "pop r13", "pop r12", "pop rbx", "pop rbp",
+        "ret",
+    )
+}
+
+unsafe fn page_id(w: &Worker, a: usize) -> Option<usize> {
+    for r in &w.reg[..w.nreg] {
+        if a >= r.0 && a < r.1 {
+            return Some(r.2 + (a - r.0) / PAGE);
+        }
+    }
+    None
+}
+
+/// Open a page for writing, keeping its base copy. Idempotent.
+unsafe fn open_page(w: &mut Worker, pg: usize) -> usize {
+    let id = match page_id(w, pg) {
+        Some(i) => i,
+        None => {
+            log(b"FKSHIM inproc: a write outside the managed memory\n");
+            _exit(93)
+        }
+    };
+    let l = w.loc.add(id);
+    if *l != 0 {
+        return *l as usize - 1;
+    }
+    let i = w.n;
+    if i >= MAXU {
+        log(b"FKSHIM inproc: too many open pages\n");
+        _exit(93)
+    }
+    std::ptr::copy_nonoverlapping(pg as *const u8, w.base.add(i * PAGE), PAGE);
+    if mprotect(pg as *mut c_void, PAGE, PROT_RW) != 0 {
+        log(b"FKSHIM inproc: mprotect failed\n");
+        _exit(93)
+    }
+    w.addr[i] = pg;
+    *l = i as u32 + 1;
+    w.n = i + 1;
+    i
+}
+
+unsafe extern "C" fn on_segv(_sig: c_int, info: *const u8, _ctx: *mut c_void) {
+    let a = *(info.add(16) as *const usize);
+    let w = w();
+    let known = match page_id(w, a) {
+        Some(i) => *w.loc.add(i) == 0,
+        None => false,
+    };
+    if !known {
+        logn(b"FKSHIM inproc: the engine faulted at ", a as u64);
+        _exit(93)
+    }
+    open_page(w, a & !(PAGE - 1));
+}
+
+unsafe fn slot(w: &Worker, i: u32) -> *mut u8 {
+    (w.hdr as *mut u8).add((*w.hdr).slots as usize + i as usize * SLOT_BYTES)
+}
+
+unsafe fn save(w: &mut Worker, i: u32) -> bool {
+    let s = slot(w, i);
+    let len = w.stack_top - w.engine_rsp;
+    if w.n > SLOT_PAGES || len > SLOT_STACK {
+        return false;
+    }
+    let h = s as *mut u64;
+    *h = w.n as u64;
+    *h.add(1) = w.engine_rsp as u64;
+    for k in 0..w.n {
+        *h.add(8 + k) = w.addr[k] as u64;
+        std::ptr::copy_nonoverlapping(w.addr[k] as *const u8, s.add(PAGE + SLOT_STACK + k * PAGE), PAGE);
+    }
+    std::ptr::copy_nonoverlapping(w.engine_rsp as *const u8, s.add(PAGE), len);
+    true
+}
+
+unsafe fn restore(w: &mut Worker, i: u32) {
+    w.epoch += 1;
+    let e = w.epoch;
+    if i != NONE {
+        let s = slot(w, i);
+        let h = s as *const u64;
+        for k in 0..*h as usize {
+            let pg = *h.add(8 + k) as usize;
+            let u = open_page(w, pg);
+            std::ptr::copy_nonoverlapping(s.add(PAGE + SLOT_STACK + k * PAGE), pg as *mut u8, PAGE);
+            w.mark[u] = e;
+        }
+        w.engine_rsp = *h.add(1) as usize;
+        std::ptr::copy_nonoverlapping(s.add(PAGE), w.engine_rsp as *mut u8, w.stack_top - w.engine_rsp);
+    } else {
+        w.engine_rsp = w.base_rsp;
+        std::ptr::copy_nonoverlapping(w.base_stack, w.base_rsp as *mut u8, w.stack_top - w.base_rsp);
+    }
+    for k in 0..w.n {
+        if w.mark[k] != e {
+            std::ptr::copy_nonoverlapping(w.base.add(k * PAGE), w.addr[k] as *mut u8, PAGE);
+        }
+    }
+}
+
+unsafe fn read_state(w: &Worker) -> Res {
+    let h = &*w.hdr;
+    let mut r = Res::default();
+    std::ptr::copy_nonoverlapping(h.body as *const u8, &mut r as *mut Res as *mut u8, 13 * 4);
+    r.cps = *(h.cps as *const u32);
+    r.finish = *(h.finish as *const u32);
+    r.ticks = w.ran;
+    let v = |o: usize| *((h.vis as usize + o) as *const u32);
+    let mut f = ((v(0x88) >> 20) & 1) << 4 | (v(0x174) & 3) << 8 | (v(0x178) & 3) << 10;
+    for k in 0..4 {
+        f |= ((v(0xa8 + 44 * k + 0x28) & 2 == 0) as u32) << k;
+    }
+    r.flags = f | OK;
+    r
+}
+
+/// Every entry of the tick function, on the engine's stack.
+pub unsafe fn on_tick() {
+    let w = w();
+    w.ran += 1;
+    let h = &*w.hdr;
+    let y = *((h.body + 20) as *const f32);
+    w.fell = !(y >= h.floor);
+    if !w.trace.is_null() {
+        *w.trace = read_state(w);
+        w.trace = w.trace.add(1);
+    }
+    if w.ran >= w.left || w.fell || *(h.finish as *const u32) != u32::MAX {
+        swtch(&mut w.engine_rsp, w.ctl_rsp);
+    }
+}
+
+unsafe fn job(w: &mut Worker, j: usize) {
+    let hp = w.hdr as *mut u8;
+    let h = &*w.hdr;
+    let jb = *(hp.add(h.jobs as usize) as *const Job).add(j);
+    restore(w, jb.parent);
+    let acts = (hp.add(h.acts as usize) as *const u32).add(jb.acts as usize);
+    for i in 0..jb.n as usize {
+        let r = h.input as usize + (jb.from as usize + i) * 32;
+        open_page(w, r & !(PAGE - 1));
+        let a = *acts.add(i);
+        *((r + 4) as *mut f32) = (a as u8 as i8) as f32 / 127.0;
+        *((r + 8) as *mut f32) = ((a >> 8) & 1) as f32;
+        *((r + 12) as *mut f32) = ((a >> 9) & 1) as f32;
+    }
+    w.left = jb.n;
+    w.ran = 0;
+    w.fell = false;
+    w.trace = if jb.trace == NONE { std::ptr::null_mut() } else { (hp.add(h.trace as usize) as *mut Res).add(jb.trace as usize) };
+    if jb.n > 0 {
+        swtch(&mut w.ctl_rsp, w.engine_rsp);
+    }
+    let mut r = read_state(w);
+    if w.fell {
+        r.flags |= FELL;
+    }
+    if jb.out != NONE && !save(w, jb.out) {
+        r.flags = (r.flags & !OK) | TOO_BIG;
+    }
+    *(hp.add(h.results as usize) as *mut Res).add(j) = r;
+}
+
+unsafe extern "C" fn controller() -> ! {
+    let w = w();
+    // The engine is parked in `start`: that is the base state.
+    w.base_rsp = w.engine_rsp;
+    std::ptr::copy_nonoverlapping(w.base_rsp as *const u8, w.base_stack, w.stack_top - w.base_rsp);
+    for r in &w.reg[..w.nreg] {
+        if mprotect(r.0 as *mut c_void, r.1 - r.0, 1) != 0 {
+            log(b"FKSHIM inproc: cannot protect a region\n");
+            _exit(93)
+        }
+    }
+    let h = &*w.hdr;
+    let mut gen = h.gen.load(Ordering::SeqCst);
+    h.ready.fetch_add(1, Ordering::SeqCst);
+    loop {
+        let mut spin = 0u32;
+        loop {
+            let g = h.gen.load(Ordering::Acquire);
+            if h.quit.load(Ordering::Relaxed) != 0 {
+                _exit(0)
+            }
+            if g != gen {
+                gen = g;
+                break;
+            }
+            spin += 1;
+            if spin > 2000 {
+                syscall(202, &h.gen as *const AtomicU32, 0 /* FUTEX_WAIT, shared */, gen, 0usize, 0usize, 0u32);
+            } else {
+                std::hint::spin_loop();
+            }
+        }
+        loop {
+            let n = h.njobs.load(Ordering::Acquire);
+            let a = h.next.fetch_add(h.chunk, Ordering::AcqRel);
+            if a >= n {
+                break;
+            }
+            h.holds[w.index].store(a + 1, Ordering::Release);
+            let b = (a + h.chunk).min(n);
+            for j in a..b {
+                job(w, j as usize);
+            }
+            h.holds[w.index].store(0, Ordering::Release);
+            if h.done.fetch_add(b - a, Ordering::AcqRel) + (b - a) == n {
+                h.finished.store(gen, Ordering::Release);
+                syscall(202, &h.finished as *const AtomicU32, 1 /* FUTEX_WAKE */, 64, 0usize, 0usize, 0u32);
+            }
+        }
+    }
+}
+
+unsafe fn map(n: usize) -> *mut u8 {
+    let p = mmap(std::ptr::null_mut(), n, PROT_RW, 0x4022 /* PRIVATE|ANON|NORESERVE */, -1, 0);
+    if p as isize == -1 {
+        log(b"FKSHIM inproc: mmap failed\n");
+        _exit(93)
+    }
+    p as *mut u8
+}
+
+/// In a fresh fork child, inside the hook: become a worker. Returns every time
+/// a state is resumed from the base.
+pub unsafe fn start(path: &[u8], index: usize) {
+    // No heap growth, trimming or mmapped allocation inside a race: those are
+    // kernel state, which a memcpy does not put back.
+    mallopt(-1, i32::MAX);
+    mallopt(-3, 32 << 20);
+    let ps: [*mut c_void; 16] = std::array::from_fn(|_| malloc(2 << 20));
+    for p in ps {
+        free(p);
+    }
+    let mut cpath = path.to_vec();
+    cpath.push(0);
+    let fd = open(cpath.as_ptr() as *const c_char, 2, 0);
+    let mut st = [0u64; 32];
+    extern "C" {
+        fn fstat(fd: c_int, st: *mut u64) -> c_int;
+    }
+    if fd < 0 || fstat(fd, st.as_mut_ptr()) != 0 {
+        log(b"FKSHIM inproc: cannot open the shared file\n");
+        _exit(93)
+    }
+    let shared = mmap(std::ptr::null_mut(), st[6] as usize, PROT_RW, MAP_SHARED, fd, 0);
+    close(fd);
+    if shared as isize == -1 || *(shared as *const u64) != MAGIC {
+        log(b"FKSHIM inproc: bad shared file\n");
+        _exit(93)
+    }
+    let mine = &W as *const AtomicUsize as usize;
+    let mut reg = [(0usize, 0usize, 0usize); MAXR];
+    let (mut n, mut pages, mut stack_top) = (0, 0, 0);
+    let maps = std::fs::read_to_string("/proc/self/maps").unwrap_or_default();
+    for l in maps.lines() {
+        let mut it = l.split_whitespace();
+        let (Some(range), Some(perms)) = (it.next(), it.next()) else { continue };
+        let path = it.nth(3).unwrap_or("");
+        let Some((a, b)) = range.split_once('-') else { continue };
+        let (a, b) = (usize::from_str_radix(a, 16).unwrap_or(0), usize::from_str_radix(b, 16).unwrap_or(0));
+        if path == "[stack]" {
+            stack_top = b;
+        }
+        if perms != "rw-p" || path.starts_with("[s") || path.starts_with("[v") || path.contains("forkshim") || (mine >= a && mine < b) {
+            continue;
+        }
+        if n == MAXR {
+            log(b"FKSHIM inproc: too many regions\n");
+            _exit(93)
+        }
+        reg[n] = (a, b, pages);
+        pages += (b - a) / PAGE;
+        n += 1;
+    }
+    drop(maps);
+    drop(cpath);
+    let p = map(std::mem::size_of::<Worker>()) as *mut Worker;
+    let ww = &mut *p;
+    ww.hdr = shared as *mut Header;
+    ww.index = index;
+    ww.reg = reg;
+    ww.nreg = n;
+    ww.stack_top = stack_top;
+    ww.loc = map(pages * 4) as *mut u32;
+    ww.base = map(MAXU * PAGE);
+    ww.base_stack = map(SLOT_STACK);
+    let alt = StackT { sp: map(256 << 10) as *mut c_void, flags: 0, size: 256 << 10 };
+    sigaltstack(&alt, std::ptr::null_mut());
+    let act = SigactionT { handler: on_segv as *const () as usize, mask: [0; 16], flags: SA_SIGINFO | 0x0800_0000 /* ONSTACK */, restorer: 0 };
+    if sigaction(11, &act, std::ptr::null_mut()) != 0 {
+        log(b"FKSHIM inproc: sigaction failed\n");
+        _exit(93)
+    }
+    // The controller's stack, laid out as `swtch` expects to pop it.
+    let sz = 1 << 20;
+    let top = map(sz) as usize + sz - 64 + 8;
+    let sp = top - 8 * 8;
+    let q = sp as *mut usize;
+    std::arch::asm!("stmxcsr [{0}]", "fnstcw [{0} + 4]", in(reg) sp);
+    *q.add(7) = controller as *const () as usize;
+    W.store(p as usize, Ordering::SeqCst);
+    swtch(&mut ww.engine_rsp, sp);
+}

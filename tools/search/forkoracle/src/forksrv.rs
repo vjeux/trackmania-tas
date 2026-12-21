@@ -530,6 +530,13 @@ impl ForkServer {
         }
     }
 
+    /// One request, one reply, for a command with no wrapper of its own.
+    pub fn raw(&mut self, p: &[u8]) -> Result<String, String> {
+        write_frame(&mut self.cmd_w, p).map_err(|e| e.to_string())?;
+        let v = read_frame(&mut self.res_r).ok_or("no reply")?;
+        Ok(String::from_utf8_lossy(&v).into_owned())
+    }
+
     /// THE BRANCH: fork a child that appends `req.recs`, consumes
     /// `req.stop_after` more ticks, and then re-enters the fork server
     /// on `req.sock` as a node of its own. Returns the node's pid.

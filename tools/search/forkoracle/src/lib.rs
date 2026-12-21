@@ -18,6 +18,8 @@ pub mod pred_core;
 pub mod car;
 pub mod clock;
 pub mod finish;
+#[path = "inproc_wire.rs"]
+pub mod inproc_wire;
 pub mod tickhook_sig;
 pub mod forksrv;
 pub mod tree;

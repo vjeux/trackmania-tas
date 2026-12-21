@@ -5,6 +5,7 @@
 
 mod engine;
 mod goal;
+mod pages;
 mod search;
 
 use engine::{Act, Engine, Out};
@@ -111,6 +112,7 @@ fn main() {
     match a.0.first().map(|s| s.as_str()) {
         Some("smoke") => smoke(&a),
         Some("search") => search::run(&a),
+        Some("pages") => pages::run(&a),
         _ => die("usage: tmbeam smoke|search ..."),
     }
 }

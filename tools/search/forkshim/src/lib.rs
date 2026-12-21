@@ -43,6 +43,7 @@ use std::sync::atomic::{AtomicI32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 
 #[path = "../../forkoracle/src/pred_core.rs"]
 pub mod pred_core;
+pub mod inproc;
 use pred_core::{
     Eval, Fire, Gate, KeyOp, Pred, RefLine, KEYOP_BYTES, MAXKOPS, MAXP, PRED_BYTES, SUMMARY_BYTES,
 };
@@ -1210,6 +1211,10 @@ pub unsafe extern "C" fn fkshim_tick(new_ms: u32, dt: u32, race_start_ms: u32) {
 
 /// One tick of the clock: the checks, the race-time reading, and the dispatch.
 unsafe fn tick(new: u32, dt: u32, race_start: Option<u32>) {
+    if inproc::active() {
+        inproc::on_tick();
+        return;
+    }
     if INIT.load(Ordering::Relaxed) == 0 {
         init();
     }
@@ -3276,6 +3281,32 @@ unsafe fn forkserver() {
             ARMED.store(0, Ordering::SeqCst);
             BRANCH_ARMED.store(1, Ordering::SeqCst);
             return; // resume the simulation; re-enter in `stop_after` calls
+        }
+        if payload[0] == b'I' {
+            // AN IN-PROCESS SAVESTATE WORKER (`inproc.rs`): fork once, then
+            // save and restore by memcpy. 'I' | u32 index | path of the
+            // shared file.
+            fflush(std::ptr::null_mut());
+            let pid = fork();
+            if pid != 0 {
+                let mut o = Vec::new();
+                o.extend_from_slice(b"BRANCHED ");
+                utoa(pid.max(0) as u64, &mut o);
+                send_frame(res, &o);
+                continue;
+            }
+            IS_CHILD.store(1, Ordering::SeqCst);
+            let a = CMD_FD.swap(-1, Ordering::SeqCst);
+            let b = RES_FD.swap(-1, Ordering::SeqCst);
+            if a >= 0 {
+                close(a);
+            }
+            if b >= 0 && b != a {
+                close(b);
+            }
+            let index = u32::from_le_bytes(payload[1..5].try_into().unwrap()) as usize;
+            inproc::start(&payload[5..], index);
+            return;
         }
         if payload[0] == b'S' {
             // AN 'S' FORK MUST NOT SEE THE CHAIN. `find_clock2` hunts the race
