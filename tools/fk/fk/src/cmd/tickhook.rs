@@ -817,7 +817,7 @@ pub fn reads(engine: &Engine, tape: Tape, at: Checkpoint) -> Result<(), String> 
     );
     match car.body {
         Some(b) => {
-            let bpos = xyz(b.addr + forkoracle::car::build128182::POS_IN_BODY).ok_or("cannot read the body")?;
+            let bpos = xyz(b.addr + forkoracle::car::build128415::POS_IN_BODY).ok_or("cannot read the body")?;
             check(
                 bpos == pos,
                 format!(
@@ -829,8 +829,8 @@ pub fn reads(engine: &Engine, tape: Tape, at: Checkpoint) -> Result<(), String> 
         None => println!("  (no dyna body at this tick: inside a respawn window; the copy-out holds the checkpoint pose)"),
     }
     // the copies, each with its measured phase
-    let vis_post = xyz(car.vis() + forkoracle::car::build128182::POS_IN_VIS).ok_or("cannot read the post-step vis state")?;
-    let vis_pre = xyz(car.vis_pre() + forkoracle::car::build128182::POS_IN_VIS).ok_or("cannot read the pre-step vis state")?;
+    let vis_post = xyz(car.vis() + forkoracle::car::build128415::POS_IN_VIS).ok_or("cannot read the post-step vis state")?;
+    let vis_pre = xyz(car.vis_pre() + forkoracle::car::build128415::POS_IN_VIS).ok_or("cannot read the pre-step vis state")?;
     let pcopy = xyz(car.participant_copy_pos()).ok_or("cannot read the participant's copy")?;
     check(
         dist(vis_post, pos) <= 0.002,

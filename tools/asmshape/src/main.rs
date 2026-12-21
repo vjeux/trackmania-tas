@@ -16,6 +16,7 @@
 // Shape = the histogram of instruction mnemonics, cosine-compared. Addresses,
 // immediates and rip-relative targets are ignored on purpose: a recompiled or
 // relocated copy of the same code keeps its mnemonic profile.
+mod xfer;
 use std::collections::HashMap;
 
 struct Func {
@@ -119,13 +120,13 @@ fn main() {
     if std::env::args().any(|x| x == "--help" || x == "-h") {
         // Usage on STDOUT, exit 0 -- see gbx/tests/cli_contract.rs.
         print!("{}", r#"
-usage: asmshape (dups FILE | match A B | stats FILE) [--min N] [--fmin F] [--thresh T]
+usage: asmshape (dups FILE | match A B | stats FILE | xfer OLD NEW ADDR...) [--min N] [--fmin F] [--thresh T]
 "#);
         std::process::exit(0);
     }
     let a: Vec<String> = std::env::args().skip(1).collect();
     if a.is_empty() {
-        eprintln!("usage: asmshape (dups FILE | match A B | stats FILE) [--min N] [--fmin F] [--thresh T]");
+        eprintln!("usage: asmshape (dups FILE | match A B | stats FILE | xfer OLD NEW ADDR...) [--min N] [--fmin F] [--thresh T]");
         std::process::exit(2);
     }
     let mut min = 150usize;
@@ -149,6 +150,14 @@ usage: asmshape (dups FILE | match A B | stats FILE) [--min N] [--fmin F] [--thr
             let k: Vec<&Func> = fs.iter().filter(|f| keep(f)).collect();
             println!("functions {} ; float-heavy(>= {} insns, >= {:.0}% float) {}", fs.len(), min, fmin * 100.0, k.len());
             println!("total insns {}", fs.iter().map(|f| f.n).sum::<usize>());
+        }
+        "xfer" => {
+            let a: Vec<u64> = pos[3..].iter().map(|x| u64::from_str_radix(x.trim_start_matches("0x"), 16).expect("hex address")).collect();
+            xfer::run(&pos[1], &pos[2], &a);
+        }
+        "offsets" => {
+            let a: Vec<u64> = pos[3..].iter().map(|x| u64::from_str_radix(x.trim_start_matches("0x"), 16).expect("hex offset")).collect();
+            xfer::offsets(&pos[1], &pos[2], &a);
         }
         "dups" => {
             let fs = parse(&pos[1], &mut ids);

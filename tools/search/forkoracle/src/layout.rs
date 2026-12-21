@@ -510,7 +510,7 @@ impl Vis {
             wheel_slip: [0.0; 4],
             wheel_damper: [0.0; 4],
             wheel_steer: [0.0; 4],
-            wetness: f(0x328),
+            wetness: f(0x32c),
             flags_raw: flags,
             boost_enum: (u(0x19c) & 7) as u8,
             reactor_lvl: (u(0x174) & 3) as u8,
@@ -518,7 +518,7 @@ impl Vis {
             reactor_ground_mode: flags & (1 << 19) != 0,
             reactor_inputs_x: flags & (1 << 18) != 0,
             reactor_air: [f(0x180), f(0x184), f(0x188)],
-            sim_time_coef: f(0x230),
+            sim_time_coef: f(0x234),
             wheel_live: [u8::MAX; 4],
             wheel_normal: [[f32::NAN; 3]; 4],
             wheel_damper_phy: [f32::NAN; 4],
@@ -537,7 +537,7 @@ impl Vis {
 }
 
 /// Size of the vis state segment.
-pub const VIS_LEN: usize = 0x360;
+pub const VIS_LEN: usize = 0x368;
 
 /// Size of the wheel-blocks segment: four `CGameVehiclePhy` wheel blocks of 0xb8 at `phy + 0x1780`.
 pub const WHEELS_LEN: usize = 4 * 0xb8;

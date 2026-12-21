@@ -37,7 +37,7 @@ static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 /// "Starting validation of 0 ghosts (in 0 maps)" for this repo's own golden
 /// pair and "Can't load replay" for every constructed tape -- measured
 /// 2026-09-29, and it cost a morning because nothing said which build it was.
-pub const KNOWN_GOOD_BUILD: &str = "128182";
+pub const KNOWN_GOOD_BUILD: &str = "128415";
 
 /// The build string the server binary at `server/TrackmaniaServer` carries
 /// (`git=NNNNNN-...`), read out of the ELF itself -- the same string it prints

@@ -5,13 +5,13 @@
 //! tickhook check` reads the same offsets out of the ELF on disk. One
 //! definition of "the tick function", so the two cannot drift.
 //!
-//! Server build 128182 (`TrackmaniaServer`, 30 113 288 bytes, md5
-//! `0f0f4b25f31f80c60c81404366c95e68`). How they were found, and how to find
+//! Server build 128415 (`TrackmaniaServer`, 27 148 248 bytes, md5
+//! `a4f42a23462353d3bb1f1a61a85536bc`). How they were found, and how to find
 //! them again on another build: `tools/search/TICKHOOK.md`.
 
 /// The per-tick entry called FIRST in the validator's tick loop, once per
 /// 10 ms of simulated time, with `(players, n_players, new_time, dt)`.
-pub const TICK_FN_OFF: usize = 0x119e060;
+pub const TICK_FN_OFF: usize = 0xedd080;
 /// Its first 32 bytes. The first `TICK_FN_DISPLACED` are the relocatable
 /// prologue (push rbp; mov rbp,rsp; push r15..rbx; sub rsp,0x18) that the
 /// trampoline re-executes.
@@ -22,12 +22,12 @@ pub const TICK_FN_SIGNATURE: [u8; 32] = [
 pub const TICK_FN_DISPLACED: usize = 17;
 /// The tick loop's call site: `mov ecx,r14d; call rel32`, and the rel32 must
 /// resolve to `TICK_FN_OFF` (checked, not assumed).
-pub const TICK_CALL_SITE_OFF: usize = 0x12197e8;
-pub const TICK_CALL_SITE_SIGNATURE: [u8; 8] = [0x44, 0x89, 0xf1, 0xe8, 0x70, 0x48, 0xf8, 0xff];
+pub const TICK_CALL_SITE_OFF: usize = 0xf598f4;
+pub const TICK_CALL_SITE_SIGNATURE: [u8; 8] = [0x44, 0x89, 0xf9, 0xe8, 0x84, 0x37, 0xf8, 0xff];
 /// The tick loop's clock write at the end of the body:
 /// `mov ebx,[rbp-0x30]; mov [r15+0x48],ebx` -- `sim.time = new_time`.
-pub const TICK_CLOCK_WRITE_OFF: usize = 0x1219750;
-pub const TICK_CLOCK_WRITE_SIGNATURE: [u8; 7] = [0x8b, 0x5d, 0xd0, 0x41, 0x89, 0x5f, 0x48];
+pub const TICK_CLOCK_WRITE_OFF: usize = 0xf59850;
+pub const TICK_CLOCK_WRITE_SIGNATURE: [u8; 7] = [0x8b, 0x5d, 0xd0, 0x41, 0x89, 0x5e, 0x48];
 
 /// Check every signature through `read(rva, n)` -- memory in the shim, the
 /// ELF file in `fk`. `Err` names the first signature that does not match.

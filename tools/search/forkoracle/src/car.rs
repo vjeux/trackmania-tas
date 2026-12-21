@@ -78,7 +78,7 @@ use crate::procmem;
 /// Where the build keeps things. One place, so `LOCATE.md`, the tests and the
 /// code cannot drift apart; `fk locate check` verifies every one of them on a
 /// live server.
-pub mod build128182 {
+pub mod build128415 {
     /// `[rdi+0x1a70] = rcx` in the validation callback `0x118c170`.
     pub const SIM_IN_CONTROLLER: u64 = 0x1a70;
     /// `0x1218e3d: mov rax,[r14+0x18]` -- the playground, per tick.
@@ -93,7 +93,7 @@ pub mod build128182 {
     pub const SCENE_IN_PLAYGROUND: u64 = 0x7c8;
     /// `0x9c3714: mov eax,[rip+..] # 1cc18b0` -- the vehicle-physics
     /// manager's registration index, a process global set at start-up.
-    pub const VEHMGR_INDEX_GLOBAL: u64 = 0x1cc18b0;
+    pub const VEHMGR_INDEX_GLOBAL: u64 = 0x19eda90;
     /// `0xa47c96: mov rax,[rdi+rax*8+0x10]` -- manager `idx` of a scene.
     pub const MANAGERS_IN_SCENE: u64 = 0x10;
     /// `0x9cd8e1/0x9cd8e8` -- the vehicles the copy-out iterates.
@@ -112,17 +112,17 @@ pub mod build128182 {
     pub const VEL_IN_BODY: u64 = 0x40;
     pub const ANGVEL_IN_BODY: u64 = 0x4c;
     /// `0x11a9b16..0x11a9b21` stores the class id and the pointer.
-    pub const CLASS_IN_PARTICIPANT: u64 = 0x1110;
+    pub const CLASS_IN_PARTICIPANT: u64 = 0x1120;
     pub const CGAME_VEHICLE_PHY: u32 = 0x032e_2000;
     /// Stadium, Snow, Rally, Desert (tm-player INPUT arm, `WHEELS.md`).
-    pub const VEHICLE_SLOTS: [u64; 4] = [0x1118, 0x1128, 0x1138, 0x1148];
+    pub const VEHICLE_SLOTS: [u64; 4] = [0x1128, 0x1138, 0x1148, 0x1158];
     /// `0x9cdaf1: mov eax,[r13+0x128c]; and eax,0xf; cmp eax,2; je skip` --
     /// a parked vehicle reads 2 here and the step never touches it.
-    pub const STATE_IN_PHY: u64 = 0x128c;
+    pub const STATE_IN_PHY: u64 = 0x129c;
     pub const STATE_PARKED: u32 = 2;
     /// `0x9cdb00: mov eax,[r13+0x1c90]; cmp eax,3 / test eax,eax` -- the
     /// step processes a vehicle in mode 0 or 3 only.
-    pub const MODE_IN_PHY: u64 = 0x1c90;
+    pub const MODE_IN_PHY: u64 = 0x1cb8;
     /// `0x9cdb10: mov r15d,[r13+0x10]` -- the body handle the copy-out looks
     /// up; `0xffffffff` (`0x9cdbcb`) means this vehicle has no body right
     /// now: parked, or inside a respawn window.
@@ -130,34 +130,36 @@ pub mod build128182 {
     pub const NO_BODY: u32 = 0xffff_ffff;
     /// `0x9cdc27`: the simulation time the body comes back at after a
     /// respawn; `-1` until the first respawn. Informational.
-    pub const RESPAWN_TIME_IN_PHY: u64 = 0x12dc;
+    pub const RESPAWN_TIME_IN_PHY: u64 = 0x12ec;
     /// The copy-out's destinations (`0x9cdbe8..0x9cdc1e`).
-    pub const QUAT_IN_PHY: u64 = 0x12e0;
-    pub const POS_IN_PHY: u64 = 0x12f0;
-    pub const VEL_IN_PHY: u64 = 0x12fc;
-    pub const ANGVEL_IN_PHY: u64 = 0x1308;
+    pub const QUAT_IN_PHY: u64 = 0x12f0;
+    pub const POS_IN_PHY: u64 = 0x1300;
+    pub const VEL_IN_PHY: u64 = 0x130c;
+    pub const ANGVEL_IN_PHY: u64 = 0x1318;
     /// The vehicle KIND fingerprint: a wheel-geometry float of the vehicle model at `phy + 0x1d14`,
     /// constant per kind and per map (S12 / King of the Hillclimb / Winter 2026 - 05, all four slots
     /// compared, ENV 2026-09-07): Stadium 0x3f5cee5b, Snow 0x3f6c2e02, Rally 0x3f5b29e9, Desert
     /// 0x3f350cc4. A slot is NOT a kind: a whole-map Rally map holds Rally in all four slots, a
     /// Stadium map with a Rally gate holds Stadium in slots 0/1/3 and Rally in slot 2.
-    pub const KIND_WORD_IN_PHY: u64 = 0x1d14;
+    pub const KIND_WORD_IN_PHY: u64 = 0x1d3c;
     /// The two `CSceneVehicleVisState`s (0x360 bytes each) inside the phy:
     /// refreshed from the body BEFORE the solver (`+0x4e8`, so one tick
     /// behind) and AFTER the copy-out (`+0x848`). Both quantise to 1 mm.
+    /// The four wheel blocks, stride 0xb8 (`layout::WHEEL_BLOCK`).
+    pub const WHEELS_IN_PHY: u64 = 0x17a8;
     pub const VIS_PRE_IN_PHY: u64 = 0x4e8;
-    pub const VIS_POST_IN_PHY: u64 = 0x848;
+    pub const VIS_POST_IN_PHY: u64 = 0x850;
     /// `Loc.translation` and `WetnessValue01`, from the engine's reflection
     /// of the class (`VEHICLEVISSTATE.md`).
     pub const POS_IN_VIS: u64 = 0x50;
-    pub const WETNESS_IN_VIS: u64 = 0x328;
+    pub const WETNESS_IN_VIS: u64 = 0x32c;
     /// The copy the old blind sweep picked on map 2: quaternion, position,
     /// velocity of the PREVIOUS tick, inside the participant. Named so the
     /// census can label it; never read as the car.
     pub const STATE_COPY_IN_PARTICIPANT: u64 = 0xe24;
 }
 
-use build128182::*;
+use build128415::*;
 
 /// The dyna body of the car, while it has one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -272,7 +274,7 @@ impl Car {
     /// vehicle's post-step vis state (`phy + 0x848`, 0x360 bytes: gear, rpm,
     /// wheels, turbo). Seven segments; the fk tools keep the five-segment base.
     pub fn layout_with_engine(&self) -> Layout {
-        Layout { cps: self.participant + CP_COUNT_IN_PARTICIPANT, vis: self.vis(), wheels: self.phy + 0x1780, ..self.layout() }
+        Layout { cps: self.participant + CP_COUNT_IN_PARTICIPANT, vis: self.vis(), wheels: self.phy + WHEELS_IN_PHY, ..self.layout() }
     }
 }
 

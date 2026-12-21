@@ -744,7 +744,7 @@ pub fn run_clean_anch(c: &Ctx, o: &GatherOpts) -> Result<CleanOut, String> {
     let anchors: Option<&Anchors> = match anchors {
         Some(a) => Some(a),
         None => {
-            let vis_pos = ck.car.vis() + forkoracle::car::build128182::POS_IN_VIS;
+            let vis_pos = ck.car.vis() + forkoracle::car::build128415::POS_IN_VIS;
             derived_anchor = Anchors {
                 bias: ck.bias_post,
                 chain: format!("base{:+}", vis_pos as i64 - srv.base as i64),
@@ -1902,7 +1902,7 @@ pub fn search_car_and_snapshot(
     // position of its post-step vis state -- the copy that carries the fields
     // a carrier gathers -- in THIS process, beside a snapshot of that process.
     let ck = derived_clock(&srv)?;
-    let pos = ck.car.vis() + forkoracle::car::build128182::POS_IN_VIS;
+    let pos = ck.car.vis() + forkoracle::car::build128415::POS_IN_VIS;
     // Snapshot BEFORE the server goes away: `quit` reaps the child and
     // /proc/<pid>/maps with it.
     let snap = crate::ptr::Snapshot::take(srv.pid())?;

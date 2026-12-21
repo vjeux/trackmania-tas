@@ -40,7 +40,7 @@ pub fn run(engine: &Engine, tape: Tape, at: Checkpoint, o: LivenessOpts) -> Resu
     let car = forkoracle::car::locate(&s.srv)?;
     println!("car: {}", car);
     let layout = car.layout();
-    let anchor = car.vis() + forkoracle::car::build128182::POS_IN_VIS;
+    let anchor = car.vis() + forkoracle::car::build128415::POS_IN_VIS;
 
     let mut want: Vec<(String, i64)> = (0..4)
         .map(|k| (format!("wheel{k}_rot"), WHEEL0 + WHEEL_STRIDE * k + WHEEL_ROT))

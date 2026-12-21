@@ -102,13 +102,13 @@ pub fn write_body_and_phy(pid: i32, car: &Car, st: &BodyState) -> Result<BodySta
 /// FrontSpeed at phy+0x142c, engine rpm at phy+0x15d8 (and a twin at +0x1608), and per wheel k (stride 0xb8 from
 /// phy+0x1780: front-left, front-right, rear-left, rear-right) damper length +0x00, RotSpeed +0x1c, Rot +0x78.
 /// Wheel radii from the same scan: RotSpeed/FrontSpeed = 3.258 (front, r = 0.307 m) and 2.869 (rear, r = 0.349 m).
-pub const PHY_FRONT_SPEED: u64 = 0x142c;
-pub const PHY_RPM: [u64; 2] = [0x15d8, 0x1608];
+pub const PHY_FRONT_SPEED: u64 = 0x143c;
+pub const PHY_RPM: [u64; 2] = [0x1600, 0x1630];
 /// The GEAR (u32) right after each rpm copy (phy-scan diff of an injected car (gear 0, rpm 1310 idle, no drive, steer
 /// capped at 0.2) against a driving one, Poland 2026-09-10): the injected body keeps the paused template car's gear 0 =
 /// neutral, so the engine never drives it -- THE inject residual (15-20 % slower, 0.2 steer).
-pub const PHY_GEAR: [u64; 2] = [0x15dc, 0x160c];
-pub const PHY_WHEEL0: u64 = 0x1780;
+pub const PHY_GEAR: [u64; 2] = [0x1604, 0x1634];
+pub const PHY_WHEEL0: u64 = 0x17a8;
 pub const PHY_WHEEL_STRIDE: u64 = 0xb8;
 pub const PHY_WHEEL_ROTSPEED: u64 = 0x1c;
 pub const WHEEL_RAD_PER_M: [f32; 4] = [3.258, 3.258, 2.869, 2.869];

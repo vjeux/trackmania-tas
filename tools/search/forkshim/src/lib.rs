@@ -141,7 +141,7 @@ static MODULE_BASE: AtomicUsize = AtomicUsize::new(0);
 // car. The build-specific prologue is verified before the one-byte breakpoint is
 // installed. That breakpoint is restored before the original instruction is
 // re-executed, so the hook is one-shot and behavior-preserving.
-const VALIDATOR_SIM_BIND_OFF: usize = 0x118c170;
+const VALIDATOR_SIM_BIND_OFF: usize = 0xecaf70;
 // Full build-128182 prologue through the controller.sim store. Checking only
 // `push rbp` would turn an unsupported server build into a trap at an arbitrary
 // function that happened to begin with the same byte.
