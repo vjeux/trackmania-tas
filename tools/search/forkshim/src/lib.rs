@@ -1863,6 +1863,7 @@ unsafe fn base_still_holds(base: usize) -> Option<(usize, f32, f32)> {
 // record-aligned -- see `forkoracle::forksrv::STRIDE`.)
 
 extern "C" {
+    fn madvise(addr: *mut c_void, len: usize, advice: c_int) -> c_int;
     fn mprotect(addr: *mut c_void, len: usize, prot: c_int) -> c_int;
     fn sigaction(sig: c_int, act: *const SigactionT, old: *mut SigactionT) -> c_int;
     fn getpagesize() -> c_int;
@@ -2587,6 +2588,60 @@ unsafe fn parse_arm(payload: &[u8]) -> (usize, usize, usize) {
     (np, nref, nk)
 }
 
+
+/// HUGE PAGES UNDER THE FORK SERVER (`FKSHIM_THP=1`).
+///
+/// A branch is ~1.5 ms of fork and ~0.15 ms of simulation, and the fork is the
+/// kernel copying ~38 000 page-table entries, two atomics each. Collapse the
+/// root's private anonymous memory into 2 MB pages first and there are ~75
+/// entries to copy instead.
+///
+/// PERF.md rejected this on the argument that a child's first write would copy
+/// 2 MB. It does not, since Linux 5.8: a write to a SHARED huge page splits the
+/// mapping (512 entries of one folio, handled as a batch) and copies the one
+/// 4 KB page. Measured in PERF.md section 12.
+///
+/// Addresses do not move, so everything located before or after is unaffected.
+unsafe fn collapse_root() {
+    if env_str(b"FKSHIM_THP\0").is_none() {
+        return;
+    }
+    const MADV_COLLAPSE: c_int = 25;
+    const TWO_MB: usize = 2 << 20;
+    let maps = match std::fs::read_to_string("/proc/self/maps") {
+        Ok(s) => s,
+        Err(_) => return,
+    };
+    let (mut ok, mut bad) = (0u64, 0u64);
+    for l in maps.lines() {
+        let mut it = l.split_whitespace();
+        let (range, perms) = match (it.next(), it.next()) {
+            (Some(r), Some(p)) => (r, p),
+            _ => continue,
+        };
+        let path = it.nth(3).unwrap_or("");
+        if !perms.starts_with("rw") || !perms.ends_with('p') || !(path.is_empty() || path == "[heap]") {
+            continue;
+        }
+        let mut ab = range.split('-').filter_map(|x| usize::from_str_radix(x, 16).ok());
+        let (a, b) = match (ab.next(), ab.next()) {
+            (Some(a), Some(b)) => (a, b),
+            _ => continue,
+        };
+        let mut p = (a + TWO_MB - 1) & !(TWO_MB - 1);
+        while p + TWO_MB <= b {
+            if madvise(p as *mut c_void, TWO_MB, MADV_COLLAPSE) == 0 {
+                ok += 1;
+            } else {
+                bad += 1;
+            }
+            p += TWO_MB;
+        }
+    }
+    logn(b"FKSHIM huge pages: 2 MB regions collapsed ", ok);
+    logn(b"FKSHIM huge pages: 2 MB regions refused ", bad);
+}
+
 unsafe fn forkserver() {
     timing_init();
     // Resolve the engine's finish word once, here in the parent, while the race
@@ -2596,6 +2651,9 @@ unsafe fn forkserver() {
     // A BRANCH RE-ENTRY consumes its licence on the way in, so a child that
     // re-enters once cannot do it twice by accident.
     let branch = BRANCH_ARMED.swap(0, Ordering::SeqCst) != 0;
+    if !branch {
+        collapse_root();
+    }
     if !branch && env_str(b"FKSHIM_CENSUS\0").is_some() {
         CENSUS.store(1, Ordering::SeqCst);
     }

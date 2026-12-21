@@ -212,6 +212,24 @@ impl Tree {
         self.handshake(stream).map(Some)
     }
 
+    /// Whichever node arrives first, or `None` once `timeout_ms` has passed.
+    ///
+    /// For a driver that has to notice a child which will never come (the
+    /// engine ended the run inside the macro): wait a little, look at the
+    /// child, wait again. `accept` polls the listener, not a timer.
+    pub fn accept_any(&mut self, timeout_ms: i32) -> Result<Option<Node>, String> {
+        unsafe {
+            use std::os::fd::AsRawFd;
+            let mut p = PollFd { fd: self.listener.as_raw_fd(), events: 1, revents: 0 };
+            poll(&mut p, 1, timeout_ms.max(0));
+        }
+        match self.listener.accept() {
+            Ok((s, _)) => self.handshake(s).map(Some),
+            Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => Ok(None),
+            Err(e) => Err(format!("accept: {}", e)),
+        }
+    }
+
     /// Forget a node the caller has already destroyed.
     pub fn reaped(&mut self, pid: i32) {
         self.live.retain(|p| *p != pid);

@@ -1,0 +1,15 @@
+# From the start line to the finish with no recording: a time-synchronous beam
+# over live engine states. See src/main.rs.
+[package]
+name = "tmbeam"
+version = "1.0.0"
+edition = "2021"
+
+[[bin]]
+name = "tmbeam"
+path = "src/main.rs"
+
+[dependencies]
+forkoracle = { path = "../forkoracle" }
+tmsearch = { path = "../tmsearch" }
+ghost = { path = "../../ghost" }

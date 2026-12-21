@@ -83,6 +83,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "tmbeam"
+version = "1.0.0"
+dependencies = [
+ "forkoracle",
+ "ghost",
+ "tmsearch",
+]
+
+[[package]]
 name = "tmexplore"
 version = "1.0.0"
 
