@@ -69,7 +69,7 @@ pub fn speed(r: &Res) -> f32 {
     (r.v[0] * r.v[0] + r.v[1] * r.v[1] + r.v[2] * r.v[2]).sqrt()
 }
 
-type Cell = (u8, i16, i16, i16, u16, u8, u8, u8);
+type Cell = (u8, i16, i16, i16, u16, u8, u16, u8);
 
 fn cell_of(stage: usize, r: &Res, size: f32, fine: u32) -> Cell {
     // `fine` halves every bin: the coarse cells keep different ideas apart, the
@@ -81,15 +81,18 @@ fn cell_of(stage: usize, r: &Res, size: f32, fine: u32) -> Cell {
     let hv = if sp < 4.0 {
         0
     } else {
-        let h = ((r.v[2].atan2(r.v[0]) / std::f32::consts::TAU + 0.5) * 12.0 * z) as u16;
-        1 + h + (12 * z as u16 + 1) * if r.v[1] > 6.0 { 2 } else { (r.v[1] < -6.0) as u16 }
+        let h = ((r.v[2].atan2(r.v[0]) / std::f32::consts::TAU + 0.5) * 16.0 * z) as u16;
+        1 + h + (16 * z as u16 + 1) * if r.v[1] > 6.0 { 2 } else { (r.v[1] < -6.0) as u16 }
     };
     let (u, fw) = (axis(&r.q, 1), axis(&r.q, 2));
-    let third = |x: f32| if x > 0.5 { 2u8 } else { (x > -0.5) as u8 };
-    // Which way the nose points relative to the motion matters as much as the
-    // attitude: a reactor pushes along the car's own axis.
-    let nose = if sp < 4.0 { 0.0 } else { (0..3).map(|i| fw[i] * r.v[i]).sum::<f32>() / sp };
-    (stage as u8, f(r.p[0], size), f(r.p[1], size * 0.5), f(r.p[2], size), hv, (sp * z / 8.0) as u8, third(u[1]) * 3 + third(nose), ((r.flags >> 8) & 15) as u8 * 2 + (r.flags & 15 == 0) as u8)
+    let dot = |a: &[f32; 3]| a[0] * r.v[0] + a[1] * r.v[1] + a[2] * r.v[2];
+    // How fast the belly closes on what is under it: what the push of a reactor
+    // near a surface is proportional to (`tmbeam lab`).
+    let closing = if r.flags & 15 == 0 { (-dot(&u) / 5.0 * z).floor().clamp(-20.0, 40.0) as i32 + 21 } else { 0 };
+    let along = if sp < 4.0 { 1.0 } else { dot(&fw) / sp };
+    let slip = if along > 0.96 { 3 } else if along > 0.75 { 2 } else { (along > 0.0) as u16 };
+    let tilt = if u[1] > 0.9 { 3 } else if u[1] > 0.5 { 2 } else { (u[1] > -0.5) as u16 };
+    (stage as u8, f(r.p[0], size), f(r.p[1], size * 0.5), f(r.p[2], size), hv, (sp * z / 6.0) as u8, closing as u16 * 16 + slip * 4 + tilt, ((r.flags >> 8) & 15) as u8 * 2 + (r.flags & 15 == 0) as u8)
 }
 
 fn bits(r: &Res) -> u64 {
@@ -124,6 +127,9 @@ pub struct Cfg {
     pub extra: usize,
     /// Keep only cars with this reactor type once they have one (0 = any).
     pub only: u32,
+    /// Steps a cell stays open after it is first reached, beyond the time the
+    /// car needs to cross it.
+    pub grace: usize,
 }
 
 const SCORES: usize = 4;
@@ -149,6 +155,11 @@ pub fn beam(p: &mut Pool, g: &Goal, c: &Cfg) -> Vec<Finish> {
     };
     let mut pop: Vec<Live> = vec![Live { slot: NONE, node: NONE, stage: 0, r: Res::default(), hold: 2 }];
     let mut fin: Vec<Finish> = Vec::new();
+    // EVERY SITUATION ANY SURVIVOR WAS EVER IN, and when. The population moves
+    // in step, so a car that comes to a closed cell is the same car, later: with
+    // this the beam is a shortest-time search over cells and not a race between
+    // copies of one idea at different delays.
+    let mut closed: HashMap<Cell, usize> = HashMap::new();
     let (mut runs, mut checked, mut differ, mut lost) = (0usize, 0usize, 0usize, 0usize);
     let t0 = std::time::Instant::now();
     let steps = (c.limit * 100.0 / k as f32) as usize;
@@ -177,7 +188,7 @@ pub fn beam(p: &mut Pool, g: &Goal, c: &Cfg) -> Vec<Finish> {
         let ch = n.div_ceil(nt);
         std::thread::scope(|s| {
             for (t, out) in info.chunks_mut(ch).enumerate() {
-                let (res, who, pop) = (&res, &who, &pop);
+                let (res, who, pop, closed) = (&res, &who, &pop, &closed);
                 s.spawn(move || {
                     for (i, o) in out.iter_mut().enumerate() {
                         let i = t * ch + i;
@@ -187,10 +198,15 @@ pub fn beam(p: &mut Pool, g: &Goal, c: &Cfg) -> Vec<Finish> {
                         }
                         let par = &pop[who[i].0 as usize];
                         let stage = g.advance(par.stage, r.cps, &r.p);
+                        let cell = cell_of(stage, r, c.cell, 0);
+                        let cross = (c.cell / (speed(r).max(1.0) * k as f32 * 0.01)).ceil().min(12.0) as usize;
+                        if closed.get(&cell).is_some_and(|&first| step > first + c.grace + cross) {
+                            continue;
+                        }
                         let dt = k as f32 * 0.01;
                         let a: [f32; 3] = std::array::from_fn(|j| ((r.v[j] - par.r.v[j]) / dt).clamp(-100.0, 100.0));
                         let d = g.distance(stage, &r.p);
-                        *o = Some((stage, cell_of(stage, r, c.cell, 0), [d, g.ahead(stage, &r.p, &r.v, &a, 0.5), g.ahead(stage, &r.p, &r.v, &a, 1.2), d - 1.6 * speed(r)]));
+                        *o = Some((stage, cell, [d, g.ahead(stage, &r.p, &r.v, &a, 0.5), g.ahead(stage, &r.p, &r.v, &a, 1.2), d - 1.6 * speed(r)]));
                     }
                 });
             }
@@ -268,6 +284,9 @@ pub fn beam(p: &mut Pool, g: &Goal, c: &Cfg) -> Vec<Finish> {
                 break;
             }
         }
+        for &i in &pick {
+            closed.entry(info[i as usize].unwrap().1).or_insert(step);
+        }
         // Once more, saved: the other bank of slots.
         let bank = ((step + 1) % 2 * c.width) as u32;
         let keep: Vec<Job> = pick.iter().enumerate().map(|(s, &i)| Job { out: bank + s as u32, ..jobs[i as usize] }).collect();
@@ -292,7 +311,7 @@ pub fn beam(p: &mut Pool, g: &Goal, c: &Cfg) -> Vec<Finish> {
                     format!("[{}] {:.0} m ({:.0} {:.0} {:.0}) {:.0} km/h r{}{}", info[i].unwrap().0, info[i].unwrap().2[0], r.p[0], r.p[1], r.p[2], speed(r) * 3.6, (r.flags >> 8) & 3, (r.flags >> 10) & 3)
                 })
                 .collect();
-            println!("  {:5.2} s {:7} tried {:6} in {:5} cells kept  {}  [{:.0} s]", (now + k) as f32 / 100.0, jobs.len(), pick.len(), ncells, lead.join(" | "), t0.elapsed().as_secs_f32());
+            println!("  {:5.2} s {:7} tried {:6} open {:6} in {:5} cells kept  {}  [{:.0} s]", (now + k) as f32 / 100.0, jobs.len(), alive, pick.len(), ncells, lead.join(" | "), t0.elapsed().as_secs_f32());
         }
         pop = next;
     }
@@ -344,6 +363,7 @@ pub fn run(a: &Args) {
         seed: a.num("--seed", 1),
         extra: a.num("--extra", 236),
         only: a.num("--only", 0),
+        grace: a.num("--grace", 1),
     };
     let mut p = crate::pool(a, 2 * c.width);
     let f = beam(&mut p, &g, &c);

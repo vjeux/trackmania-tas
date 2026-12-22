@@ -11,7 +11,9 @@ mod goal;
 mod lab;
 mod pages;
 mod phys;
+mod probe;
 mod search;
+mod timer;
 mod trace;
 
 use engine::{Act, Engine, Out};
@@ -142,6 +144,8 @@ fn main() {
         Some("pages") => pages::run(&a),
         Some("fast") => fast::run(&a),
         Some("lab") => lab::run(&a),
+        Some("timer") => timer::run(&a),
+        Some("probe") => probe::run(&a),
         Some("gates") => gates::run(&a),
         Some("drive") => drive::run(&a),
         Some("trace") => trace::run(&a),
