@@ -159,6 +159,7 @@ pub struct Cfg {
     pub etas: Vec<(f32, f32)>,
     /// Start from this state of a run instead of the start line.
     pub prefix: Vec<u32>,
+    pub quiet: bool,
 }
 
 const MAX_SCORES: usize = 6;
@@ -360,10 +361,10 @@ pub fn beam(p: &mut Pool, g: &Goal, c: &Cfg) -> Vec<Finish> {
             let s = info[i as usize].unwrap().0;
             if s > 0 && splits.iter().all(|x| x.0 < s) {
                 splits.push((s, (now + k) as f32 * 0.01));
-                println!("  {} passed by {:.2} s, {:.0} km/h", g.targets[s - 1].name, (now + k) as f32 * 0.01, speed(&res[i as usize]) * 3.6);
+                if !c.quiet { println!("  {} passed by {:.2} s, {:.0} km/h", g.targets[s - 1].name, (now + k) as f32 * 0.01, speed(&res[i as usize]) * 3.6); }
             }
         }
-        if (now + k) % a_line < k {
+        if (now + k) % a_line < k && !c.quiet {
             let lead: Vec<String> = (0..scores)
                 .map(|q| {
                     let i = order[q][0] as usize;
@@ -376,6 +377,9 @@ pub fn beam(p: &mut Pool, g: &Goal, c: &Cfg) -> Vec<Finish> {
         pop = next;
     }
     fin.sort_by_key(|f| f.tick);
+    if c.quiet {
+        return fin;
+    }
     println!(
         "  {} finishes, best {}; {:.1} M branches in {:.0} s = {:.0}/s; {} survivors simulated twice, {} differ; {} lost, {} workers died",
         fin.len(), fin.first().map(|f| format!("tick {}", f.tick)).unwrap_or("none".into()), runs as f64 / 1e6, clock.elapsed().as_secs_f32(),
@@ -430,6 +434,7 @@ pub fn run(a: &Args) {
             (a.parse().unwrap_or_else(|_| die("--etas")), v.parse().unwrap_or_else(|_| die("--etas")))
         }).collect(),
         prefix: Vec::new(),
+        quiet: a.get("--quiet").is_some(),
     };
     let mut p = crate::pool(a, 2 * c.width + 1);
     let c = Cfg { prefix: a.get("--tape").map(|t| { let mut v = crate::phys::load(t, p.from); v.truncate(a.num("--at", 0)); v }).unwrap_or_default(), ..c };

@@ -14,10 +14,10 @@ use forkoracle::inproc::*;
 use std::path::Path;
 
 #[derive(Clone)]
-struct Run {
-    tape: Vec<u32>,
+pub struct Run {
+    pub tape: Vec<u32>,
     /// Ticks to the finish, less how far past the line the last tick went.
-    score: f32,
+    pub score: f32,
 }
 
 fn steer(a: u32) -> i32 {
@@ -91,105 +91,162 @@ fn mutate(t: &mut Vec<u32>, rng: &mut Rng, lo: usize, hi: usize) {
     }
 }
 
-pub fn run(a: &Args) {
-    let g = Goal::load(a.need("--goal")).unwrap_or_else(die);
-    let batch: usize = a.num("--batch", 4000);
-    let keep: usize = a.num("--parents", 12);
-    let span: usize = a.num("--span", 120);
-    let mut p = crate::pool(a, 64);
+
+/// Ticks to the finish, less how far past the line the last tick went, so that
+/// a faster crossing breaks ties.
+pub fn judge(g: &Goal, r: &Res, at: usize) -> Option<f32> {
+    if r.flags & OK == 0 || r.finish == u32::MAX {
+        return None;
+    }
+    let last = g.targets.last().unwrap();
+    let axis = (0..3).min_by(|&i, &j| (last.hi[i] - last.lo[i]).total_cmp(&(last.hi[j] - last.lo[j]))).unwrap();
+    let c = 0.5 * (last.lo[axis] + last.hi[axis]);
+    let past = ((r.p[axis] - c).abs() / (speed(r) * 0.01).max(0.1)).min(3.0);
+    Some((at + r.finish as usize) as f32 - 0.1 * past)
+}
+
+#[derive(Clone, Copy)]
+pub struct Opt {
+    pub batch: usize,
+    pub keep: usize,
+    pub span: usize,
+    pub begin: usize,
+    pub secs: f32,
+    pub say: bool,
+}
+
+/// Slots `polish` needs: one per candidate, and one per lane.
+pub fn slots(o: &Opt) -> usize {
+    o.batch + LANES
+}
+const LANES: usize = 8;
+
+pub fn measure(p: &mut Pool, g: &Goal, mut tape: Vec<u32>) -> Option<Run> {
     p.set_floor(g.floor);
     p.set_total(g.total);
+    p.acts()[..tape.len()].copy_from_slice(&tape);
+    let r = p.run(&[Job { parent: NONE, out: NONE, from: p.from as u32, n: tape.len() as u32, acts: 0, trace: NONE, pose: NONE }])[0];
+    let score = judge(g, &r, 0)?;
+    tape.truncate(r.finish as usize + 25);
+    Some(Run { tape, score })
+}
+
+/// Improve `pool` in place for `o.secs`; the best run is first afterwards.
+pub fn polish(p: &mut Pool, g: &Goal, pool: &mut Vec<Run>, o: &Opt, rng: &mut Rng) -> usize {
     let from = p.from;
-    let mut rng = Rng::new(a.num("--seed", 1));
-    let last = g.targets.last().unwrap().clone();
-    let judge = |r: &Res, at: usize| -> Option<f32> {
-        // The plane may be any axis: the distance past it is what the speed
-        // makes of one tick, so a faster crossing breaks ties.
-        (r.flags & OK != 0 && r.finish != u32::MAX).then(|| {
-            let axis = (0..3).min_by(|&i, &j| (last.hi[i] - last.lo[i]).total_cmp(&(last.hi[j] - last.lo[j]))).unwrap();
-            let c = 0.5 * (last.lo[axis] + last.hi[axis]);
-            let past = ((r.p[axis] - c).abs() / (speed(r) * 0.01).max(0.1)).min(3.0);
-            (at + r.finish as usize) as f32 - 0.1 * past
-        })
-    };
+    p.set_floor(g.floor);
+    p.set_total(g.total);
+    pool.sort_by(|a, b| a.score.total_cmp(&b.score));
+    let first = pool[0].score;
+    let clock = std::time::Instant::now();
+    let (mut tried, mut whole, mut better, mut said, mut line) = (0usize, 0usize, 0usize, f32::INFINITY, 0.0f32);
+    while clock.elapsed().as_secs_f32() < o.secs {
+        let (mut starts, mut pre, mut off) = (Vec::new(), Vec::new(), 0);
+        for k in 0..LANES {
+            let i = rng.below(pool.len()).min(rng.below(pool.len()));
+            let len = pool[i].score as usize;
+            let lo = o.begin + rng.below(len.saturating_sub(o.begin + 5).max(1));
+            // Where the lane is looked at again before the rest is driven.
+            let mid = (lo + o.span + 30).min(len + 1);
+            p.acts()[off..off + lo].copy_from_slice(&pool[i].tape[..lo]);
+            pre.push(Job { parent: NONE, out: (o.batch + k) as u32, from: from as u32, n: lo as u32, acts: off as u32, trace: NONE, pose: NONE });
+            off += lo;
+            starts.push((i, lo, mid, len));
+        }
+        p.run(&pre);
+        let mut jobs = Vec::with_capacity(o.batch);
+        let mut tapes: Vec<Vec<u32>> = Vec::with_capacity(o.batch);
+        for j in 0..o.batch {
+            let (i, lo, mid, len) = starts[j % LANES];
+            let mut t = pool[i].tape.clone();
+            if j >= LANES {
+                // the first of each lane is the parent itself
+                mutate(&mut t, rng, lo, (lo + o.span).min(len));
+            }
+            p.acts()[off..off + mid - lo].copy_from_slice(&t[lo..mid]);
+            jobs.push(Job { parent: (o.batch + j % LANES) as u32, out: j as u32, from: (from + lo) as u32, n: (mid - lo) as u32, acts: off as u32, trace: NONE, pose: NONE });
+            off += mid - lo;
+            tapes.push(t);
+        }
+        let half = p.run(&jobs);
+        tried += jobs.len();
+        // Go on with those that look no worse than the parent to someone.
+        let mut go: Vec<usize> = Vec::new();
+        let mut done: Vec<(usize, f32)> = Vec::new();
+        for k in 0..LANES {
+            let mut mine: Vec<usize> = Vec::new();
+            for j in (k..o.batch).step_by(LANES) {
+                match judge(g, &half[j], starts[k].1) {
+                    Some(s) => done.push((j, s)),
+                    None if half[j].flags & OK != 0 && half[j].flags & FELL == 0 => mine.push(j),
+                    None => {}
+                }
+            }
+            let stage = |r: &Res| g.targets.iter().position(|t| t.gate.is_some_and(|n| n > r.cps)).unwrap_or(0);
+            let room = (o.batch / LANES / 24).max(6);
+            for (a, vm) in [(40.0, 150.0), (75.0, 170.0), (130.0, 200.0)] {
+                let mut v: Vec<(f32, usize)> = mine.iter().map(|&j| (g.eta(stage(&half[j]), &half[j].p, &half[j].v, a, vm), j)).collect();
+                v.sort_by(|a, b| a.0.total_cmp(&b.0));
+                go.extend(v.iter().take(room).map(|x| x.1));
+            }
+            go.extend((0..4).filter(|_| !mine.is_empty()).map(|_| mine[rng.below(mine.len())]));
+        }
+        go.sort_unstable();
+        go.dedup();
+        let rest: Vec<Job> = go
+            .iter()
+            .map(|&j| {
+                let (_, _, mid, len) = starts[j % LANES];
+                let n = (len + 1 - mid).min(tapes[j].len() - mid).max(1);
+                p.acts()[off..off + n].copy_from_slice(&tapes[j][mid..mid + n]);
+                off += n;
+                Job { parent: j as u32, out: NONE, from: (from + mid) as u32, n: n as u32, acts: (off - n) as u32, trace: NONE, pose: NONE }
+            })
+            .collect();
+        whole += rest.len();
+        for (r, &j) in p.run(&rest).iter().zip(&go) {
+            if let Some(s) = judge(g, r, starts[j % LANES].2) {
+                done.push((j, s));
+            }
+        }
+        for (j, score) in done {
+            let worst = pool.last().unwrap().score;
+            if (pool.len() < o.keep || score < worst) && pool.iter().all(|x| (x.score - score).abs() > 1e-4) {
+                better += (score < pool[0].score) as usize;
+                pool.push(Run { tape: tapes[j].clone(), score });
+                pool.sort_by(|a, b| a.score.total_cmp(&b.score));
+                pool.truncate(o.keep);
+            }
+        }
+        let now = clock.elapsed().as_secs_f32();
+        if o.say && pool[0].score.ceil() < said && now > line {
+            said = pool[0].score.ceil();
+            line = now + 5.0;
+            println!("  {now:.0} s: {:.2} ticks ({tried} tried, {whole} to the end, {better} times better)", pool[0].score);
+        }
+    }
+    if o.say {
+        println!("  {tried} tried, {:.0}/s, {whole} to the end: {first:.2} -> {:.2} ticks", tried as f32 / clock.elapsed().as_secs_f32(), pool[0].score);
+    }
+    tried
+}
+
+pub fn run(a: &Args) {
+    let g = Goal::load(a.need("--goal")).unwrap_or_else(die);
+    let o = Opt { batch: a.num("--batch", 6000), keep: a.num("--parents", 12), span: a.num("--span", 120), begin: a.num("--after", 0), secs: a.num("--minutes", 5.0f32) * 60.0, say: true };
+    let mut p = crate::pool(a, slots(&o));
+    let from = p.from;
     let mut pool: Vec<Run> = Vec::new();
     for t in a.all("--tape") {
-        let tape = crate::phys::load(t, from);
-        p.acts()[..tape.len()].copy_from_slice(&tape);
-        let r = p.run(&[Job { parent: NONE, out: NONE, from: from as u32, n: tape.len() as u32, acts: 0, trace: NONE, pose: NONE }])[0];
-        match judge(&r, 0) {
-            Some(score) => {
-                let mut tape = tape;
-                tape.truncate(r.finish as usize + 25);
-                pool.push(Run { tape, score })
-            }
+        match measure(&mut p, &g, crate::phys::load(t, from)) {
+            Some(r) => pool.push(r),
             None => println!("{t} does not finish here"),
         }
     }
     if pool.is_empty() {
         die::<()>("nothing to polish");
     }
-    pool.sort_by(|a, b| a.score.total_cmp(&b.score));
-    let begin: usize = a.num("--after", 0);
-    let clock = std::time::Instant::now();
-    let limit = a.num("--minutes", 5.0f32) * 60.0;
-    let mut said = f32::INFINITY;
-    let (mut tried, mut better, mut round, mut line) = (0usize, 0usize, 0usize, 0.0f32);
-    let first = pool[0].score;
-    while clock.elapsed().as_secs_f32() < limit {
-        round += 1;
-        // Several windows a batch: one per parent state.
-        let lanes = 8usize;
-        let mut starts = Vec::new();
-        let mut pre = Vec::new();
-        let mut off = 0;
-        for k in 0..lanes {
-            let i = rng.below(pool.len()).min(rng.below(pool.len()));
-            let len = pool[i].score as usize;
-            let lo = begin + rng.below(len.saturating_sub(begin + 5).max(1));
-            p.acts()[off..off + lo].copy_from_slice(&pool[i].tape[..lo]);
-            pre.push(Job { parent: NONE, out: k as u32, from: from as u32, n: lo as u32, acts: off as u32, trace: NONE, pose: NONE });
-            off += lo;
-            starts.push((i, lo, len));
-        }
-        p.run(&pre);
-        let mut jobs = Vec::with_capacity(batch);
-        let mut tapes: Vec<(usize, Vec<u32>)> = Vec::with_capacity(batch);
-        for j in 0..batch {
-            let k = j % lanes;
-            let (i, lo, len) = starts[k];
-            let mut t = pool[i].tape.clone();
-            mutate(&mut t, &mut rng, lo, (lo + span).min(len));
-            // Longer than the parent's race is a loss: stop there.
-            let n = (len + 1 - lo).min(t.len() - lo);
-            p.acts()[off..off + n].copy_from_slice(&t[lo..lo + n]);
-            jobs.push(Job { parent: k as u32, out: NONE, from: (from + lo) as u32, n: n as u32, acts: off as u32, trace: NONE, pose: NONE });
-            off += n;
-            tapes.push((i, t));
-        }
-        let res = p.run(&jobs);
-        tried += jobs.len();
-        for (j, r) in res.iter().enumerate() {
-            let (i, lo, _) = starts[j % lanes];
-            let _ = i;
-            if let Some(score) = judge(r, lo) {
-                let worst = pool.last().unwrap().score;
-                if (pool.len() < keep || score < worst) && pool.iter().all(|x| (x.score - score).abs() > 1e-4) {
-                    better += (score < pool[0].score) as usize;
-                    pool.push(Run { tape: tapes[j].1.clone(), score });
-                }
-            }
-        }
-        pool.sort_by(|a, b| a.score.total_cmp(&b.score));
-        pool.truncate(keep);
-        let now = clock.elapsed().as_secs_f32();
-        if pool[0].score.ceil() < said && now > line {
-            said = pool[0].score.ceil();
-            line = now + 5.0;
-            println!("  {:.0} s: {:.2} ticks ({tried} tried, {better} times better)", now, pool[0].score);
-        }
-    }
-    println!("  {round} rounds, {tried} tried, {:.0}/s: {first:.2} -> {:.2} ticks", tried as f32 / clock.elapsed().as_secs_f32(), pool[0].score);
+    polish(&mut p, &g, &mut pool, &o, &mut Rng::new(a.num("--seed", 1)));
     drop(p);
     let tapes: Vec<Vec<u32>> = pool.into_iter().map(|r| r.tape).collect();
     certify(a, &tapes, from, Path::new(a.need("--out")), &format!("p{}", a.num("--seed", 1)));
