@@ -12,7 +12,9 @@ mod goal;
 mod ground;
 mod lab;
 mod pages;
+mod peek;
 mod phys;
+mod polish;
 mod probe;
 mod search;
 mod timer;
@@ -146,6 +148,8 @@ fn main() {
         Some("pages") => pages::run(&a),
         Some("fast") => fast::run(&a),
         Some("lab") => lab::run(&a),
+        Some("peek") => peek::run(&a),
+        Some("polish") => polish::run(&a),
         Some("bench") => bench::run(&a),
         Some("ground") => ground::run(&a),
         Some("timer") => timer::run(&a),

@@ -71,6 +71,9 @@ COMMANDS
   map <file.Map.Gbx> --out F [--yoff N] [--no-items] [--no-deco]
       [--ghost G]... [--png P] [--clip-y Y]
                                 a whole map, with any ghosts as polylines
+  section <file.Map.Gbx> --out DIR [--yoff N] [--grid M] --cut 'NAME y=52,56 x0:x1:z0:z1 PX_PER_M'...
+                                floor plans and side cuts of the collision model
+                                at given heights (or x=, z=), one colour each
   check <file.Map.Gbx> --ghost G... [--yoff N] [--reach M]
                                 fit the map height and grade the model: how
                                 far above the surface the car sat, and what
@@ -854,6 +857,36 @@ fn main() {
             let _ = std::fs::remove_file(&tmp_map);
             let m4 = tmmaps::map::MapFile::load(std::path::Path::new(&out));
             println!("  {out}: {} free blocks ({} added; Id table {} -> {}), manifest {} rows", m4.blocks.iter().filter(|b| b.flags & tmmaps::map::FREE_BLOCK_FLAG != 0).count(), specs.len(), r.table_before, r.table_after, manifest.len());
+        }
+        "section" => {
+            // section MAP --out DIR [--yoff N] [--ghost G]... --cut "NAME y=52,56,60 x0:x1:z0:z1 PX_PER_M" (repeatable)
+            // Cuts through the collision model at given heights (or x=, z=), one PNG each;
+            // the window is on the two axes that are not cut. The model is assembled once.
+            let mut store = open(&a);
+            let p = a.rest.get(1).cloned().unwrap_or_default();
+            let yoff: f32 = flag(&a.rest, "--yoff").and_then(|s| s.parse().ok()).unwrap_or(0.0);
+            let grid: f32 = flag(&a.rest, "--grid").and_then(|s| s.parse().ok()).unwrap_or(10.0);
+            let dir = flag(&a.rest, "--out").unwrap_or_else(|| ".".into());
+            let m = tmmaps::map::MapFile::load(std::path::Path::new(&p));
+            let (mut scene, _, _) = build(&mut store, &m, yoff, true, true, false);
+            for g in ghost_runs(&a.rest) {
+                scene.add_line(&g.name, g.points, g.colour);
+            }
+            for (i, c) in a.rest.iter().enumerate().filter(|(_, s)| *s == "--cut") {
+                let spec = a.rest.get(i + 1).cloned().unwrap_or_else(|| die(format!("{c} NAME y=.. window scale")));
+                let f: Vec<&str> = spec.split_whitespace().collect();
+                if f.len() != 4 {
+                    die::<()>("--cut \"NAME y=52,56 x0:x1:z0:z1 PX_PER_M\"".into());
+                }
+                let nums = |s: &str, sep: char| -> Vec<f32> { s.split(sep).map(|x| x.parse().unwrap_or_else(|_| die(format!("number in {spec}")))).collect() };
+                let (ax, at) = f[1].split_once('=').unwrap_or_else(|| die("y=52,56".into()));
+                let axis = ["x", "y", "z"].iter().position(|x| *x == ax).unwrap_or_else(|| die("cut along x, y or z".into()));
+                let w = nums(f[2], ':');
+                let img = mapgeom::render::section(&scene, axis, &nums(at, ','), [w[0], w[1], w[2], w[3]], nums(f[3], ',')[0], grid);
+                let out = format!("{dir}/{}.png", f[0]);
+                std::fs::write(&out, mapgeom::render::png(&img)).unwrap_or_else(|e| die(e.to_string()));
+                println!("wrote {out} ({} x {})", img.w, img.h);
+            }
         }
         "raycast" => {
             // raycast MAP --from x,y,z --dir dx,dy,dz [--fan H0:H1:N] [--pitch P0:P1:M] [--max D]

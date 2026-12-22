@@ -136,6 +136,65 @@ pub fn top_down(scene: &Scene, px_per_m: f32, max_px: usize, clip_y: f32) -> Ima
     Image { w, h, rgb }
 }
 
+/// A CUT through the scene: where the triangles cross the plane `axis = at`,
+/// for several values of `at`, each in its own colour. `win` is the window on
+/// the two other axes, in the order x, y, z without the cut one. A wall is a
+/// line, a hole is a gap; nothing hides anything.
+pub fn section(scene: &Scene, axis: usize, at: &[f32], win: [f32; 4], px_per_m: f32, grid: f32) -> Image {
+    let (u, v) = [(1, 2), (0, 2), (0, 1)][axis];
+    let (w, h) = (((win[1] - win[0]) * px_per_m) as usize, ((win[3] - win[2]) * px_per_m) as usize);
+    let mut rgb = vec![255u8; w * h * 3];
+    let px = |p: [f32; 2]| ((p[0] - win[0]) * px_per_m, (win[3] - p[1]) * px_per_m);
+    let put = |rgb: &mut [u8], a: [f32; 2], b: [f32; 2], c: [u8; 3]| {
+        let (a, b) = (px(a), px(b));
+        let lim = |q: (f32, f32)| q.0 > -4000.0 && q.0 < 12000.0 && q.1 > -4000.0 && q.1 < 12000.0;
+        if lim(a) && lim(b) {
+            line(rgb, w, h, a.0 as i64, a.1 as i64, b.0 as i64, b.1 as i64, c);
+        }
+    };
+    if grid > 0.0 {
+        let mut g = (win[0] / grid).ceil() * grid;
+        while g < win[1] {
+            put(&mut rgb, [g, win[2]], [g, win[3]], if (g / grid).round() as i64 % 5 == 0 { [170, 200, 170] } else { [225, 235, 225] });
+            g += grid;
+        }
+        let mut g = (win[2] / grid).ceil() * grid;
+        while g < win[3] {
+            put(&mut rgb, [win[0], g], [win[1], g], if (g / grid).round() as i64 % 5 == 0 { [170, 200, 170] } else { [225, 235, 225] });
+            g += grid;
+        }
+    }
+    const COL: [[u8; 3]; 7] = [[20, 20, 20], [200, 30, 30], [30, 90, 210], [20, 140, 60], [210, 120, 0], [140, 40, 170], [0, 150, 160]];
+    for (n, &c) in at.iter().enumerate() {
+        for (name, g) in &scene.groups {
+            if !crate::scene::is_collidable(name) {
+                continue;
+            }
+            for t in &g.tris {
+                let p = t.map(|i| g.verts[i as usize]);
+                let mut cut: Vec<[f32; 2]> = Vec::new();
+                for k in 0..3 {
+                    let (a, b) = (p[k], p[(k + 1) % 3]);
+                    let (da, db) = (a[axis] - c, b[axis] - c);
+                    if (da < 0.0) != (db < 0.0) {
+                        let f = da / (da - db);
+                        cut.push([a[u] + (b[u] - a[u]) * f, a[v] + (b[v] - a[v]) * f]);
+                    }
+                }
+                if cut.len() == 2 {
+                    put(&mut rgb, cut[0], cut[1], COL[n % COL.len()]);
+                }
+            }
+        }
+    }
+    for l in &scene.lines {
+        for q in l.points.windows(2) {
+            put(&mut rgb, [q[0][u], q[0][v]], [q[1][u], q[1][v]], [255, 0, 255]);
+        }
+    }
+    Image { w, h, rgb }
+}
+
 fn line(rgb: &mut [u8], w: usize, h: usize, x0: i64, y0: i64, x1: i64, y1: i64, c: [u8; 3]) {
     let (dx, dy) = ((x1 - x0).abs(), -(y1 - y0).abs());
     let (sx, sy) = (if x0 < x1 { 1 } else { -1 }, if y0 < y1 { 1 } else { -1 });

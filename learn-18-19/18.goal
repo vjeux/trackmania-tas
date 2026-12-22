@@ -1,0 +1,7 @@
+# 18 - Reactors. Trigger volumes as measured in the engine (tmbeam probe).
+# LIFT: the half of the second gate that gives the lifting reactor.
+gate CP1    1698 50 880   1726 56 880
+gate CP2    1648 50 1122  1648 56 1150
+via  LIFT   1488 49 1154  1488 63 1214
+gate FINISH 624 9 993     624 29 1279
+floor 0
