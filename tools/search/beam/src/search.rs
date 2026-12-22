@@ -243,7 +243,8 @@ pub fn beam(p: &mut Pool, g: &Goal, c: &Cfg) -> Vec<Finish> {
         head(start).iter().copied().chain(ms.iter().rev().flat_map(|&i| m.list[i].clone())).collect()
     };
     let joins = if c.lines.is_empty() { 0 } else { c.joins.len() };
-    let scores = c.etas.len() + 1 + joins;
+    let past = (c.until > 0) as usize;
+    let scores = c.etas.len() + 1 + joins + past;
     assert!(scores <= MAX_SCORES);
     let mut pop: Vec<Live> = vec![Live { start: 0, pose: NONE, slot: NONE, node: NONE, stage: 0, r: Res::default(), hold: 2 }];
     let t0 = c.prefix.len();
@@ -317,7 +318,8 @@ pub fn beam(p: &mut Pool, g: &Goal, c: &Cfg) -> Vec<Finish> {
                         let cell = cell_of(stage, r, c.cell, 0, race);
                         if c.until > 0 && stage >= c.until {
                             let go = c.lines.iter().map(|l| l.to_go(r, race, c.joins[0])).fold(90.0, f32::min);
-                            *o = Some((stage, cell, [if c.lines.is_empty() { -0.015 * speed(r) } else { go }; MAX_SCORES]));
+                            let on = c.etas.iter().map(|&(a, vm)| g.eta(stage, &r.p, &r.v, a, vm)).sum::<f32>() / c.etas.len() as f32;
+                            *o = Some((stage, cell, [if c.lines.is_empty() { on } else { go }; MAX_SCORES]));
                             continue;
                         }
                         let cross = (c.cell / (speed(r).max(1.0) * k as f32 * 0.01)).ceil().min(12.0) as usize;
@@ -331,6 +333,10 @@ pub fn beam(p: &mut Pool, g: &Goal, c: &Cfg) -> Vec<Finish> {
                         s[c.etas.len()] = aim.distance(stage, &r.p) - 1.6 * speed(r);
                         for q in 0..joins {
                             s[c.etas.len() + 1 + q] = c.lines.iter().map(|l| l.to_go(r, race, c.joins[q])).fold(90.0, f32::min);
+                        }
+                        if past > 0 {
+                            let (a, vm) = c.etas[c.etas.len() / 2];
+                            s[scores - 1] = g.eta(stage, &r.p, &r.v, a, vm);
                         }
                         *o = Some((stage, cell, s));
                     }
