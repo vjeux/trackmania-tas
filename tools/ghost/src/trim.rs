@@ -192,6 +192,12 @@ pub fn cmd(a: &[String]) {
             let first = rd.ents.iter().filter_map(|e| e.times.first().copied()).min();
             rd.start_ms = first.unwrap_or(0).max(if lo_ms == i32::MIN { 0 } else { lo_ms });
             rd.end_ms = last.unwrap_or(declared as i32).min(if hi_ms == i32::MAX { i32::MAX } else { hi_ms });
+            // Every entity also says for itself when it ends, and the game draws it
+            // until then: a 13.808 run cut out of a 67.319 one was filmed as 13.8 s
+            // of driving and 53.5 s of a parked car.
+            for e in rd.ents.iter_mut() {
+                e.u03 = e.u03.min(hi_ms);
+            }
             // AN EMPTIED ENTITY IS NOT AN ENTITY — AND ON A MULTI-ENTITY
             // CONTAINER, DROPPING BELOW THE CLIENT'S ENTITY COUNT IS FATAL.
             //
@@ -304,6 +310,9 @@ pub fn cmd(a: &[String]) {
         }
         if (d.end_ms as i64) > to && to != i64::MAX && added == 0 {
             fail.push(format!("the record span still ends at {}", secs(d.end_ms as i64)));
+        }
+        if let Some(e) = d.ents.iter().find(|e| e.end_ms as i64 > to) {
+            fail.push(format!("an entity of the record still ends at {}", secs(e.end_ms as i64)));
         }
     }
     if !fail.is_empty() {

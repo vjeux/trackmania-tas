@@ -455,6 +455,7 @@ fn pure_tier(s: &mut Suite) {
             let ok = last_tick_ms <= 15000
                 && d.samples.last().map_or(false, |x| x.time_ms <= 15000)
                 && d.end_ms <= 15000
+                && d.ents.iter().all(|e| e.end_ms <= 15000)
                 && decl.iter().all(|v| *v == 15000)
                 && cps.iter().all(|v| *v <= 15000);
             s.check(

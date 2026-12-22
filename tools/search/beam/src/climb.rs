@@ -68,6 +68,10 @@ pub fn run(a: &Args) {
             quiet: true,
             lines,
             joins: joins[rng.below(4)].to_vec(),
+            put: Vec::new(),
+            more: Vec::new(),
+            until: 0,
+            tail: 0,
         };
         let f = beam(&mut p, &g, &c);
         let head = format!("{:5.0} s #{n} parent {:.1} from {t}, {} ticks a step, cell {}, push {:?}, join {:?}:", clock.elapsed().as_secs_f32(), par.score, c.ticks, c.cell, c.etas.iter().map(|e| e.0).collect::<Vec<_>>(), c.joins);

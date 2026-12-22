@@ -1,0 +1,8 @@
+# 19 - Super Reactors, as 19.goal plus the corner of the wall between CP2 and
+# the finish hall (from the cut at y 108-117): the way goes round it.
+gate CP1    898 57 991    1055 66 991
+gate CP2    802 110 1136  1023 118 1136 air
+via  CORNER 640 60 826    700 118 1005  air
+via  HOLE   417 50 770    444 58 957    air
+gate FINISH 417 35 770    425 35 957    air
+floor 0

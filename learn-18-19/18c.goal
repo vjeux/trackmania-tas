@@ -1,0 +1,8 @@
+# 18 - Reactors, as 18.goal, but the grandstand between CP1 and CP2 may be
+# passed on either side of its corner (x 1728, z 992) or flown over.
+gate CP1    1698 50 880   1726 56 880
+via  STAND  1700 50 992   1756 90 992
+gate CP2    1648 50 1122  1648 56 1150
+via  LIFT   1488 49 1154  1488 63 1214
+gate FINISH 624 9 993     624 29 1279
+floor 0

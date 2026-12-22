@@ -750,7 +750,8 @@ pub fn shorten_scene(inp: &str, out: &str) -> Result<String, String> {
                 )
             })
             .collect();
-        let car = rd.ents.swap_remove(vi);
+        let mut car = rd.ents.swap_remove(vi);
+        car.u03 = car.u03.min(last);
         rd.ents = vec![car];
         rd.bulk_notices.clear();
         rd.custom_modules.clear();

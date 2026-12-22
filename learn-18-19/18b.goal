@@ -1,0 +1,9 @@
+# 18 - Reactors, as 18.goal plus the two bends between CP1 and CP2 (from the cut
+# at y 51-57): past the corner of the grandstand, then round the inner corner.
+gate CP1    1698 50 880   1726 56 880
+via  STAND  1716 50 992   1756 80 992
+via  BEND   1697 50 1092  1726 80 1092
+gate CP2    1648 50 1122  1648 56 1150
+via  LIFT   1488 49 1154  1488 63 1214
+gate FINISH 624 9 993     624 29 1279
+floor 0

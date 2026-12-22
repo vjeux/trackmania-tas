@@ -149,6 +149,7 @@ fn main() {
     match a.0.first().map(|s| s.as_str()) {
         Some("smoke") => smoke(&a),
         Some("search") => search::run(&a),
+        Some("rank") => search::rank(&a),
         Some("pages") => pages::run(&a),
         Some("fast") => fast::run(&a),
         Some("lab") => lab::run(&a),

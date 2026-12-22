@@ -14,6 +14,7 @@
 use crate::goal::Goal;
 use crate::line::Line;
 use crate::{die, Args, Rng};
+use forkoracle::inject::BodyState;
 use forkoracle::inproc::*;
 use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasherDefault, Hasher};
@@ -52,10 +53,14 @@ impl Macros {
         if self.list.len() > self.consts && rng.unit() < 0.35 {
             return self.consts + rng.below(self.list.len() - self.consts);
         }
-        // Gas is most of every fast drive, more so with the wheels down.
-        let gas = if r.flags & 15 != 0 { 0.74 } else { 0.55 };
-        let x = rng.unit();
-        let pedal = if x < gas { 0 } else { 1 + rng.below(3) };
+        // The pedal that pushes the way the car is going is most of every fast
+        // drive, more so with the wheels down: gas, or in the air the brake when
+        // it flies tail first, where the push is much stronger (`tmbeam lab`).
+        let most = if r.flags & 15 != 0 { 0.74 } else { 0.55 };
+        let f = axis(&r.q, 2);
+        let back = r.flags & 15 == 0 && f[0] * r.v[0] + f[1] * r.v[1] + f[2] * r.v[2] < 0.0;
+        let main = if back { 3 } else { 0 };
+        let pedal = if rng.unit() < most { main } else { (main + 1 + rng.below(3)) % 4 };
         pedal * 5 + [0, 0, 0, 1, 2, 2, 2, 3, 4, 4, 4][rng.below(11)]
     }
 }
@@ -114,10 +119,10 @@ fn cell_of(stage: usize, r: &Res, size: f32, fine: u32, race: i64) -> Cell {
     // near a surface is proportional to (`tmbeam lab`).
     let closing = if r.flags & 15 == 0 { (-dot(&u) / 5.0 * z).floor().clamp(-20.0, 40.0) as i32 + 21 } else { 0 };
     let along = if sp < 4.0 { 1.0 } else { dot(&fw) / sp };
-    let slip = if along > 0.96 { 3 } else if along > 0.75 { 2 } else { (along > 0.0) as u16 };
+    let slip = if along > 0.96 { 3 } else if along > 0.75 { 2 } else if along > 0.0 { 1 } else if along > -0.75 { 0 } else if along > -0.96 { 4 } else { 5 };
     let tilt = if u[1] > 0.9 { 3 } else if u[1] > 0.5 { 2 } else { (u[1] > -0.5) as u16 };
     let mut h = 0x9E37_79B9_7F4A_7C15u64;
-    for x in [stage as u64, f(r.p[0], size) as u16 as u64, f(r.p[1], size * 0.5) as u16 as u64, f(r.p[2], size) as u16 as u64, hv as u64, (sp * z / 6.0) as u64, closing as u64 * 16 + (slip * 4 + tilt) as u64, ((r.flags >> 8) & 15) as u64 * 2 + (r.flags & 15 == 0) as u64, burst * 2 + (r.flags >> 7 & 1) as u64, mute * 4 + life] {
+    for x in [stage as u64, f(r.p[0], size) as u16 as u64, f(r.p[1], size * 0.5) as u16 as u64, f(r.p[2], size) as u16 as u64, hv as u64, (sp * z / 6.0) as u64, closing as u64 * 32 + (slip * 4 + tilt) as u64, ((r.flags >> 8) & 15) as u64 * 2 + (r.flags & 15 == 0) as u64, burst * 2 + (r.flags >> 7 & 1) as u64, mute * 4 + life] {
         h = (h ^ x).wrapping_mul(0xff51_afd7_ed55_8ccd);
         h ^= h >> 32;
     }
@@ -133,6 +138,10 @@ fn bits(r: &Res) -> u64 {
 }
 
 struct Live {
+    /// Which of `Cfg::put` it started from, and the pose to put it in before its
+    /// next tick.
+    start: u32,
+    pose: u32,
     slot: u32,
     node: u32,
     stage: usize,
@@ -142,7 +151,22 @@ struct Live {
 
 pub struct Finish {
     pub tick: usize,
+    /// Ticks to the finish, or with `Cfg::until` a guess at them.
+    pub worth: f32,
+    pub start: usize,
+    pub r: Res,
     pub tape: Vec<u32>,
+}
+
+/// A car that is through, as its place in the tree until its tape is wanted.
+struct Through {
+    tick: usize,
+    worth: f32,
+    start: u32,
+    node: u32,
+    last: u16,
+    cell: Cell,
+    r: Res,
 }
 
 pub struct Cfg {
@@ -169,6 +193,31 @@ pub struct Cfg {
     /// Runs of ours to be ahead of, and the pushes a car may join them with.
     pub lines: Vec<std::sync::Arc<Line>>,
     pub joins: Vec<f32>,
+    /// Put the car in each of these first: what could it do from there? The tapes
+    /// that come out are not runs, they say which of these is worth getting to.
+    pub put: Vec<BodyState>,
+    /// Other runs to start from; each joins when the race is as old as it is.
+    pub more: Vec<Vec<u32>>,
+    /// Stop once past this many targets (0 = the finish): one section of the
+    /// race, with the whole width on it.
+    pub until: usize,
+    /// How many ticks after the first car is through to go on.
+    pub tail: usize,
+}
+
+/// Drive a tape from the start line into a slot: the state, and which targets
+/// are behind it. The stage is a history, not a place, so the run is walked.
+fn enter(p: &mut Pool, g: &Goal, tape: &[u32], slot: u32, at: usize) -> Option<(usize, Res)> {
+    p.acts()[at..at + tape.len()].copy_from_slice(tape);
+    let r = p.run(&[Job { out: slot, from: p.from as u32, n: tape.len() as u32, acts: at as u32, trace: at as u32, ..Job::NEW }])[0];
+    if r.flags & OK == 0 || r.finish != u32::MAX {
+        return None;
+    }
+    let mut stage = 0;
+    for w in p.trace()[at..at + tape.len()].windows(2) {
+        stage = g.advance2(stage, w[1].cps, &w[0].p, &w[1].p);
+    }
+    Some((stage, r))
 }
 
 const MAX_SCORES: usize = 6;
@@ -184,37 +233,35 @@ pub fn beam(p: &mut Pool, g: &Goal, c: &Cfg) -> Vec<Finish> {
     let mut rng = Rng::new(c.seed);
     // The tree of survivors: (parent, macro). A tape is a walk to the root.
     let mut tree: Vec<(u32, u16)> = Vec::new();
-    let tape_of = |tree: &Vec<(u32, u16)>, mut n: u32, last: usize| -> Vec<u32> {
+    let head = |start: u32| if c.put.is_empty() && start > 0 { &c.more[start as usize - 1] } else { &c.prefix };
+    let tape_of = |tree: &Vec<(u32, u16)>, start: u32, mut n: u32, last: usize| -> Vec<u32> {
         let mut ms = vec![last];
         while n != NONE {
             ms.push(tree[n as usize].1 as usize);
             n = tree[n as usize].0;
         }
-        c.prefix.iter().copied().chain(ms.iter().rev().flat_map(|&i| m.list[i].clone())).collect()
+        head(start).iter().copied().chain(ms.iter().rev().flat_map(|&i| m.list[i].clone())).collect()
     };
     let joins = if c.lines.is_empty() { 0 } else { c.joins.len() };
     let scores = c.etas.len() + 1 + joins;
     assert!(scores <= MAX_SCORES);
-    let mut pop: Vec<Live> = vec![Live { slot: NONE, node: NONE, stage: 0, r: Res::default(), hold: 2 }];
+    let mut pop: Vec<Live> = vec![Live { start: 0, pose: NONE, slot: NONE, node: NONE, stage: 0, r: Res::default(), hold: 2 }];
     let t0 = c.prefix.len();
     if t0 > 0 {
-        let at = m.list.len() * k;
-        p.acts()[at..at + t0].copy_from_slice(&c.prefix);
-        let last = 2 * c.width as u32;
-        let r = p.run(&[Job { parent: NONE, out: last, from: p.from as u32, n: t0 as u32, acts: at as u32, trace: at as u32, ..Job::NEW }])[0];
-        if r.flags & OK == 0 || r.finish != u32::MAX {
-            die::<()>("the run to start from is over before that tick");
+        let (stage, r) = enter(p, g, &c.prefix, 2 * c.width as u32, m.list.len() * k).unwrap_or_else(|| die("the run to start from is over before that tick"));
+        pop = vec![Live { start: 0, pose: NONE, slot: 2 * c.width as u32, node: NONE, stage, r, hold: 2 }];
+    }
+    if !c.put.is_empty() {
+        let l = pop.pop().unwrap();
+        for (i, s) in c.put.iter().enumerate() {
+            p.set_pose(i, s);
+            let r = Res { q: s.quat_wxyz, p: s.pos, v: s.vel, w: s.ang_vel, ..l.r };
+            pop.push(Live { start: i as u32, pose: i as u32, slot: l.slot, node: NONE, stage: l.stage, r, hold: 2 });
         }
-        // The stage is a history, not a place: walk the run through it.
-        let way: Vec<Res> = p.trace()[at..at + t0].to_vec();
-        let mut stage = 0;
-        for w in way.windows(2) {
-            stage = g.advance2(stage, w[1].cps, &w[0].p, &w[1].p);
-        }
-        pop = vec![Live { slot: last, node: NONE, stage, r, hold: 2 }];
     }
     let mut splits: Vec<(usize, f32)> = Vec::new();
-    let mut fin: Vec<Finish> = Vec::new();
+    let mut through: Vec<Through> = Vec::new();
+    let aim = Goal { targets: g.targets[..if c.until > 0 { c.until } else { g.targets.len() }].to_vec(), ..g.clone() };
     // EVERY SITUATION ANY SURVIVOR WAS EVER IN, and when. The population moves
     // in step, so a car that comes to a closed cell is the same car, later: with
     // this the beam is a shortest-time search over cells and not a race between
@@ -229,6 +276,12 @@ pub fn beam(p: &mut Pool, g: &Goal, c: &Cfg) -> Vec<Finish> {
         let now = t0 + step * k;
         let race = p.race_start() as i64 + 10 * (now + k) as i64;
         let from = (p.from + now) as u32;
+        for (j, t) in c.more.iter().enumerate().filter(|(_, t)| t.len() == now) {
+            let slot = (2 * c.width + 1 + j) as u32;
+            if let Some((stage, r)) = enter(p, g, t, slot, m.list.len() * k) {
+                pop.push(Live { start: j as u32 + 1, pose: NONE, slot, node: NONE, stage, r, hold: 2 });
+            }
+        }
         let branch = (c.width * c.branch / pop.len().max(1)).clamp(c.branch, 200).min(m.list.len());
         let mut jobs: Vec<Job> = Vec::with_capacity(pop.len() * branch);
         let mut who: Vec<(u32, u16)> = Vec::with_capacity(pop.len() * branch);
@@ -237,7 +290,7 @@ pub fn beam(p: &mut Pool, g: &Goal, c: &Cfg) -> Vec<Finish> {
             for b in 0..branch {
                 let a = if b == 0 { l.hold } else { m.sample(&mut rng, &l.r) };
                 if tried.insert(a) {
-                    jobs.push(Job { parent: l.slot, out: NONE, from, n: k as u32, acts: (a * k) as u32, trace: NONE, ..Job::NEW });
+                    jobs.push(Job { parent: l.slot, pose: l.pose, out: NONE, from, n: k as u32, acts: (a * k) as u32, trace: NONE, ..Job::NEW });
                     who.push((i as u32, a as u16));
                 }
             }
@@ -251,7 +304,7 @@ pub fn beam(p: &mut Pool, g: &Goal, c: &Cfg) -> Vec<Finish> {
         let ch = n.div_ceil(nt);
         std::thread::scope(|s| {
             for (t, out) in info.chunks_mut(ch).enumerate() {
-                let (res, who, pop, closed) = (&res, &who, &pop, &closed);
+                let (res, who, pop, closed, aim) = (&res, &who, &pop, &closed, &aim);
                 s.spawn(move || {
                     for (i, o) in out.iter_mut().enumerate() {
                         let i = t * ch + i;
@@ -262,15 +315,20 @@ pub fn beam(p: &mut Pool, g: &Goal, c: &Cfg) -> Vec<Finish> {
                         let par = &pop[who[i].0 as usize];
                         let stage = g.advance2(par.stage, r.cps, if par.slot == NONE { &r.p } else { &par.r.p }, &r.p);
                         let cell = cell_of(stage, r, c.cell, 0, race);
+                        if c.until > 0 && stage >= c.until {
+                            let go = c.lines.iter().map(|l| l.to_go(r, race, c.joins[0])).fold(90.0, f32::min);
+                            *o = Some((stage, cell, [if c.lines.is_empty() { -0.015 * speed(r) } else { go }; MAX_SCORES]));
+                            continue;
+                        }
                         let cross = (c.cell / (speed(r).max(1.0) * k as f32 * 0.01)).ceil().min(12.0) as usize;
                         if c.closed && closed.get(&cell).is_some_and(|&first| step > first + c.grace + cross) {
                             continue;
                         }
                         let mut s = [0.0; MAX_SCORES];
                         for (q, &(a, vm)) in c.etas.iter().enumerate() {
-                            s[q] = g.eta(stage, &r.p, &r.v, a, vm);
+                            s[q] = aim.eta(stage, &r.p, &r.v, a, vm);
                         }
-                        s[c.etas.len()] = g.distance(stage, &r.p) - 1.6 * speed(r);
+                        s[c.etas.len()] = aim.distance(stage, &r.p) - 1.6 * speed(r);
                         for q in 0..joins {
                             s[c.etas.len() + 1 + q] = c.lines.iter().map(|l| l.to_go(r, race, c.joins[q])).fold(90.0, f32::min);
                         }
@@ -283,12 +341,20 @@ pub fn beam(p: &mut Pool, g: &Goal, c: &Cfg) -> Vec<Finish> {
             if r.flags & OK == 0 {
                 lost += 1;
             } else if r.finish != u32::MAX {
+                let l = &pop[who[i].0 as usize];
                 let tick = now + r.finish as usize;
-                fin.push(Finish { tick, tape: tape_of(&tree, pop[who[i].0 as usize].node, who[i].1 as usize) });
+                through.push(Through { tick, worth: tick as f32, start: l.start, node: l.node, last: who[i].1, cell: 0, r: *r });
+            } else if let Some((stage, cell, s)) = info[i] {
+                if c.until > 0 && stage >= c.until {
+                    let l = &pop[who[i].0 as usize];
+                    through.push(Through { tick: now + k, worth: (now + k) as f32 + 100.0 * s[0], start: l.start, node: l.node, last: who[i].1, cell, r: *r });
+                    info[i] = None;
+                }
             }
         }
-        if !fin.is_empty() {
-            break; // every later step is a later finish
+        // Every later step is a later finish.
+        if through.iter().map(|t| t.tick).min().is_some_and(|first| now + k >= first + c.tail) {
+            break;
         }
         let mut order: Vec<Vec<u32>> = (0..scores).map(|_| Vec::new()).collect();
         std::thread::scope(|s| {
@@ -307,7 +373,8 @@ pub fn beam(p: &mut Pool, g: &Goal, c: &Cfg) -> Vec<Finish> {
             println!("  the population died at {:.2} s", now as f32 / 100.0);
             break;
         }
-        if joins > 0 {
+        // Not for one section: the limit is then the section's, not the race's.
+        if joins > 0 && c.until == 0 {
             let q = scores - 1;
             let soonest = (now + k) as f32 * 0.01 + info[order[q][0] as usize].unwrap().2[q];
             // The guide knows pushes, not walls: just before a hit that the run
@@ -383,7 +450,7 @@ pub fn beam(p: &mut Pool, g: &Goal, c: &Cfg) -> Vec<Finish> {
             }
             let (pi, a) = who[i];
             tree.push((pop[pi as usize].node, a));
-            next.push(Live { slot: bank + s as u32, node: tree.len() as u32 - 1, stage: info[i].unwrap().0, r: res[i], hold: m.hold[a as usize] });
+            next.push(Live { start: pop[pi as usize].start, pose: NONE, slot: bank + s as u32, node: tree.len() as u32 - 1, stage: info[i].unwrap().0, r: res[i], hold: m.hold[a as usize] });
         }
         for &i in &pick {
             let s = info[i as usize].unwrap().0;
@@ -397,30 +464,38 @@ pub fn beam(p: &mut Pool, g: &Goal, c: &Cfg) -> Vec<Finish> {
                 .map(|q| {
                     let i = order[q][0] as usize;
                     let r = &res[i];
-                    format!("[{}] {:.2} ({:.0} {:.0} {:.0}) {:.0} km/h r{}{}", info[i].unwrap().0, info[i].unwrap().2[q], r.p[0], r.p[1], r.p[2], speed(r) * 3.6, (r.flags >> 8) & 3, (r.flags >> 10) & 3)
+                    format!("[{}] {:.2} ({:.0} {:.0} {:.0}) {:.0} km/h r{}{}{}", info[i].unwrap().0, info[i].unwrap().2[q], r.p[0], r.p[1], r.p[2], speed(r) * 3.6, (r.flags >> 8) & 3, (r.flags >> 10) & 3, if c.put.is_empty() { String::new() } else { format!(" put {}", pop[who[i].0 as usize].start) })
                 })
                 .collect();
             println!("  {:5.2} s {:7} tried {:6} open {:6} in {:5} cells kept  {}  [{:.0} s]", (now + k) as f32 / 100.0, jobs.len(), alive, pick.len(), ncells, lead.join(" | "), clock.elapsed().as_secs_f32());
         }
         pop = next;
     }
-    fin.sort_by_key(|f| f.tick);
+    let found = through.len();
+    through.sort_by(|a, b| a.worth.total_cmp(&b.worth));
+    let mut seen = HashSet::new();
+    let fin: Vec<Finish> = through
+        .iter()
+        .filter(|t| c.until == 0 || seen.insert(t.cell))
+        .take(4000)
+        .map(|t| Finish { tick: t.tick, worth: t.worth, start: t.start as usize, r: t.r, tape: tape_of(&tree, t.start, t.node, t.last as usize) })
+        .collect();
     if c.quiet {
         return fin;
     }
     println!(
         "  {} finishes, best {}; {:.1} M branches in {:.0} s = {:.0}/s; {} survivors simulated twice, {} differ; {} lost, {} workers died",
-        fin.len(), fin.first().map(|f| format!("tick {}", f.tick)).unwrap_or("none".into()), runs as f64 / 1e6, clock.elapsed().as_secs_f32(),
+        found, fin.first().map(|f| if c.until > 0 { format!("tick {}, worth {:.0}", f.tick, f.worth) } else { format!("tick {}", f.tick) }).unwrap_or("none".into()), runs as f64 / 1e6, clock.elapsed().as_secs_f32(),
         runs as f64 / clock.elapsed().as_secs_f64(), checked, differ, lost, p.deaths()
     );
     fin
 }
 
-/// Write tapes as ghosts and ask the PLAIN server. (time ms, file) best first.
-pub fn certify(a: &Args, tapes: &[Vec<u32>], from: usize, out: &Path, tag: &str) -> Vec<(i64, PathBuf)> {
+/// Write tapes as ghosts.
+pub fn write(a: &Args, tapes: &[Vec<u32>], from: usize, out: &Path, tag: &str) -> Vec<PathBuf> {
     let p = tmsearch::tape::Patcher::build(a.need("--template")).unwrap_or_else(die);
     std::fs::create_dir_all(out).unwrap_or_else(die);
-    let paths: Vec<PathBuf> = tapes
+    tapes
         .iter()
         .enumerate()
         .map(|(n, tape)| {
@@ -433,7 +508,12 @@ pub fn certify(a: &Args, tapes: &[Vec<u32>], from: usize, out: &Path, tag: &str)
             std::fs::write(&q, p.file(&i)).unwrap_or_else(die);
             q
         })
-        .collect();
+        .collect()
+}
+
+/// Write tapes as ghosts and ask the PLAIN server. (time ms, file) best first.
+pub fn certify(a: &Args, tapes: &[Vec<u32>], from: usize, out: &Path, tag: &str) -> Vec<(i64, PathBuf)> {
+    let paths = write(a, tapes, from, out, tag);
     let refs: Vec<&Path> = paths.iter().map(|p| p.as_path()).collect();
     let server = a.get("--server").map(String::from).or(std::env::var("TM_SERVER").ok()).unwrap_or_else(|| die("TM_SERVER"));
     let r = ghost::oracle::validate_many(Path::new(&server), &refs, ghost::oracle::MapsMode::One(Path::new(a.need("--map"))), tag).unwrap_or_else(die);
@@ -441,6 +521,116 @@ pub fn certify(a: &Args, tapes: &[Vec<u32>], from: usize, out: &Path, tag: &str)
     v.sort();
     println!("plain server: {} of {} files finish{}", v.len(), paths.len(), v.first().map(|b| format!(", best {}.{:03}  {}", b.0 / 1000, b.0 % 1000, b.1.display())).unwrap_or_default());
     v
+}
+
+/// Every `--tape`, and every ghost in each directory `--tapes`.
+fn tape_files(a: &Args) -> Vec<PathBuf> {
+    let mut files: Vec<PathBuf> = a.all("--tape").iter().map(PathBuf::from).collect();
+    for d in a.all("--tapes") {
+        let mut v: Vec<PathBuf> = std::fs::read_dir(d).unwrap_or_else(die).map(|e| e.unwrap().path()).filter(|q| q.to_string_lossy().ends_with(".Ghost.Gbx")).collect();
+        v.sort();
+        files.extend(v);
+    }
+    files
+}
+
+/// `tmbeam rank --tapes DIR --cut NAME --goal F`: when each run passes a target
+/// and how fast it is then. The soonest, then the fastest.
+pub fn rank(a: &Args) {
+    let g = Goal::load(a.need("--goal")).unwrap_or_else(die);
+    let cut = target(&g, a.need("--cut"));
+    let mut p = crate::pool(a, 4);
+    p.set_floor(g.floor);
+    p.set_total(g.total);
+    let mut rows = Vec::new();
+    let files = tape_files(a);
+    for f in &files {
+        let t = crate::phys::load(&f.to_string_lossy(), p.from);
+        p.acts()[..t.len()].copy_from_slice(&t);
+        let r = p.run(&[Job { from: p.from as u32, n: t.len() as u32, trace: 0, ..Job::NEW }])[0];
+        let mut stage = 0;
+        let tr = &p.trace()[..r.ticks as usize];
+        if let Some(i) = tr.windows(2).position(|w| { stage = g.advance2(stage, w[1].cps, &w[0].p, &w[1].p); stage > cut }) {
+            rows.push((i + 2, speed(&tr[i + 1]) * 3.6, tr[i + 1].p, f));
+        }
+    }
+    println!("{} of {} runs pass {}", rows.len(), files.len(), g.targets[cut].name);
+    let n = a.num("--show", 10usize);
+    let say = |r: &(usize, f32, [f32; 3], &PathBuf)| println!("  {:5.2} s  {:4.0} km/h  ({:.0} {:.0} {:.0})  {}", r.0 as f32 / 100.0, r.1, r.2[0], r.2[1], r.2[2], r.3.display());
+    rows.sort_by(|x, y| x.0.cmp(&y.0).then(y.1.total_cmp(&x.1)));
+    println!("soonest:");
+    rows.iter().take(n).for_each(say);
+    rows.sort_by(|x, y| y.1.total_cmp(&x.1));
+    println!("fastest:");
+    rows.iter().take(n).for_each(say);
+}
+
+fn target(g: &Goal, name: &str) -> usize {
+    g.targets.iter().position(|t| t.name == name).unwrap_or_else(|| die(format!("no {name} in the goal")))
+}
+
+/// The runs to start from: each cut at tick `--at`, or where it passes the
+/// target `--cut`, and all a whole number of steps apart.
+fn heads(a: &Args, p: &mut Pool, g: &Goal, files: &[PathBuf], k: usize) -> Vec<Vec<u32>> {
+    let cut = a.get("--cut").map(|n| target(g, n));
+    p.set_floor(g.floor);
+    p.set_total(g.total);
+    let mut v = Vec::new();
+    for f in files {
+        let mut t = crate::phys::load(&f.to_string_lossy(), p.from);
+        let mut n = a.num("--at", 0usize);
+        if let Some(cut) = cut {
+            p.acts()[..t.len()].copy_from_slice(&t);
+            let r = p.run(&[Job { from: p.from as u32, n: t.len() as u32, trace: 0, ..Job::NEW }])[0];
+            let mut stage = 0;
+            let Some(i) = p.trace()[..r.ticks as usize].windows(2).position(|w| { stage = g.advance2(stage, w[1].cps, &w[0].p, &w[1].p); stage > cut }) else {
+                println!("{} never gets there", f.display());
+                continue;
+            };
+            n = i + 2;
+        }
+        t.truncate(n);
+        v.push(t);
+    }
+    let base = v.iter().map(|t| t.len()).min().unwrap_or(0);
+    for t in &mut v {
+        t.truncate(base + (t.len() - base) / k * k);
+    }
+    v.sort_by_key(|t| t.len());
+    v.dedup();
+    if v.len() > 1 {
+        println!("{} runs to start from, {:.2} to {:.2} s old", v.len(), base as f32 / 100.0, v.last().unwrap().len() as f32 / 100.0);
+    }
+    v
+}
+
+/// `--put x,y,z,yaw,pitch,roll,speed,slip,vy` (repeatable): the car there, nose
+/// along `yaw`, moving along `yaw + slip`. Each is a number or `from:to:count`.
+fn puts(a: &Args) -> Vec<BodyState> {
+    let mut out = Vec::new();
+    for s in a.all("--put") {
+        let ax: Vec<Vec<f32>> = s
+            .split(',')
+            .map(|f| {
+                let v: Vec<f32> = f.split(':').map(|x| x.parse().unwrap_or_else(|_| die("--put number"))).collect();
+                match v[..] {
+                    [x] => vec![x],
+                    [x, y, n] if n >= 2.0 => (0..n as usize).map(|i| x + (y - x) * i as f32 / (n - 1.0)).collect(),
+                    _ => die("--put: a number or from:to:count"),
+                }
+            })
+            .collect();
+        if ax.len() != 9 {
+            die::<()>("--put x,y,z,yaw,pitch,roll,speed,slip,vy");
+        }
+        for t in 0..ax.iter().map(|v| v.len()).product() {
+            let mut r: usize = t;
+            let v: Vec<f32> = ax.iter().map(|x| { let y = x[r % x.len()]; r /= x.len(); y }).collect();
+            let dir = (v[3] + v[7]).to_radians();
+            out.push(BodyState { pos: [v[0], v[1], v[2]], quat_wxyz: crate::lab::quat(v[3], v[4], v[5]), vel: [dir.sin() * v[6], v[8], dir.cos() * v[6]], ang_vel: [0.0; 3] });
+        }
+    }
+    out
 }
 
 pub fn run(a: &Args) {
@@ -465,8 +655,13 @@ pub fn run(a: &Args) {
         quiet: a.get("--quiet").is_some(),
         lines: Vec::new(),
         joins: Vec::new(),
+        put: puts(a),
+        more: Vec::new(),
+        until: a.get("--until").map(|n| 1 + target(&g, n)).unwrap_or(0),
+        tail: a.num("--tail", 0),
     };
-    let mut p = crate::pool(a, 2 * c.width + 1);
+    let files = tape_files(a);
+    let mut p = crate::pool(a, 2 * c.width + 1 + files.len());
     let mut lines = Vec::new();
     for t in a.all("--line") {
         let tape = crate::phys::load(t, p.from);
@@ -474,10 +669,30 @@ pub fn run(a: &Args) {
         lines.push(std::sync::Arc::new(crate::polish::line(&mut p, &g, &r)));
     }
     let joins = a.get("--joins").unwrap_or("60,130").split(',').map(|x| x.parse().unwrap_or_else(|_| die("--joins a,b"))).collect();
-    let c = Cfg { prefix: a.get("--tape").map(|t| { let mut v = crate::phys::load(t, p.from); v.truncate(a.num("--at", 0)); v }).unwrap_or_default(), lines, joins, ..c };
+    let mut heads = heads(a, &mut p, &g, &files, c.ticks);
+    let prefix = if heads.is_empty() { Vec::new() } else { heads.remove(0) };
+    let c = Cfg { prefix, more: heads, lines, joins, ..c };
     let f = beam(&mut p, &g, &c);
+    if !c.put.is_empty() {
+        let mut seen = HashSet::new();
+        for x in f.iter().filter(|x| seen.insert(x.start)).take(16) {
+            let s = &c.put[x.start];
+            let d = crate::drive::deg(&s.quat_wxyz);
+            println!("  tick {} at {:.0} km/h from put {}: {:?}, yaw {:.0} pitch {:.0} roll {:.0}, {:?} m/s", x.tick, speed(&x.r) * 3.6, x.start, s.pos, d[0], d[1], d[2], s.vel);
+        }
+        return;
+    }
     let from = p.from;
     drop(p);
+    if c.until > 0 {
+        for x in f.iter().take(12) {
+            let d = crate::drive::deg(&x.r.q);
+            println!("  tick {} worth {:.1} from run {}: ({:.0} {:.0} {:.0}) {:.0} km/h, v {:.0} {:.0} {:.0}, yaw {:.0} pitch {:.0} roll {:.0}", x.tick, x.worth, x.start, x.r.p[0], x.r.p[1], x.r.p[2], speed(&x.r) * 3.6, x.r.v[0], x.r.v[1], x.r.v[2], d[0], d[1], d[2]);
+        }
+        let tapes: Vec<Vec<u32>> = f.into_iter().map(|f| f.tape).take(a.num("--keep", 200)).collect();
+        println!("{} files in {}", write(a, &tapes, from, Path::new(a.need("--out")), &format!("s{}", c.seed)).len(), a.need("--out"));
+        return;
+    }
     let mut seen = HashSet::new();
     let tapes: Vec<Vec<u32>> = f.into_iter().map(|f| f.tape).filter(|t| seen.insert(t.clone())).take(a.num("--keep", 200)).collect();
     if !tapes.is_empty() {

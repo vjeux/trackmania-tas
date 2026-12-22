@@ -735,6 +735,9 @@ pub struct EntInfo {
     pub sample_size: usize,
     pub t_first: Option<i32>,
     pub t_last: Option<i32>,
+    /// When the entity itself says it ends. The game draws it until then,
+    /// whatever its last sample is.
+    pub end_ms: i32,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -789,6 +792,7 @@ pub fn decode_body(body: &[u8], path: &str) -> Res<Decoded> {
             sample_size: ent.sample_size,
             t_first: ent.times.first().copied(),
             t_last: ent.times.last().copied(),
+            end_ms: ent.u03,
         });
         // Some ghosts carry TWO CSceneVehicleVis entities: a heavily decimated
         // one (6-7 samples, ~3 s apart) plus the real full-rate track. Always
@@ -857,7 +861,7 @@ pub fn decode_ghost_all_vehicles(path: &str) -> Res<Decoded> {
     let mut others = Vec::new();
     for ent in &rec.ents {
         let cid = rec.descs.get(ent.type_.max(0) as usize).filter(|_| ent.type_ >= 0).map(|d| d.class_id);
-        others.push(EntInfo { type_: ent.type_, class_id: cid, n_samples: ent.times.len(), sample_size: ent.sample_size, t_first: ent.times.first().copied(), t_last: ent.times.last().copied() });
+        others.push(EntInfo { type_: ent.type_, class_id: cid, n_samples: ent.times.len(), sample_size: ent.sample_size, t_first: ent.times.first().copied(), t_last: ent.times.last().copied(), end_ms: ent.u03 });
         if cid == Some(CLASS_CSCENEVEHICLEVIS) && ent.sample_size >= 103 {
             vehs.push(ent);
         }

@@ -245,6 +245,9 @@ pub fn cmd(a: &[String]) {
         let r = gbx::recwrite::rewrite_ghost(&stage, out, |rd| {
             let last = rd.ents.iter().filter_map(|e| e.times.last().copied()).max().unwrap_or(0);
             rd.end_ms = (ms as i32).max(last);
+            for e in rd.ents.iter_mut() {
+                e.u03 = e.u03.min(rd.end_ms);
+            }
             Ok(())
         });
         match r {
