@@ -36,10 +36,20 @@ pub fn run(a: &Args) {
         }
         return;
     }
+    let goal = a.get("--goal").map(|g| crate::goal::Goal::load(g).unwrap_or_else(crate::die));
+    let mut stage = 0;
     let mut last = 0;
     for t in 0..r.ticks as usize {
         let s = p.trace()[t];
         let k = s.flags & 0xfff;
+        if let (Some(g), true) = (&goal, t > 0) {
+            let b = p.trace()[t - 1];
+            stage = g.advance2(stage, s.cps, &b.p, &s.p);
+            if (t + 1) % every == 0 {
+                println!("{:5.2} s  stage {stage}  to go {:.2} s (push 75), {:.2} s (130)  at {:.0} {:.0} {:.0}, {:.0} km/h", (t + 1) as f32 / 100.0, g.eta(stage, &s.p, &s.v, 75.0, 170.0), g.eta(stage, &s.p, &s.v, 130.0, 200.0), s.p[0], s.p[1], s.p[2], speed(&s) * 3.6);
+            }
+            continue;
+        }
         if (t + 1) % every != 0 && k & !31 == last & !31 && t + 1 != r.ticks as usize {
             continue;
         }

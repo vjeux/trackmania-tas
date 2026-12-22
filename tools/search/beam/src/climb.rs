@@ -7,7 +7,7 @@
 //! time it redoes. Judging it before the polish would throw every new idea away.
 
 use crate::goal::Goal;
-use crate::polish::{measure, polish, slots, Opt, Run};
+use crate::polish::{line, measure, polish, slots, Opt, Run};
 use crate::search::{beam, certify, Cfg};
 use crate::{die, Args, Rng};
 use std::path::Path;
@@ -34,6 +34,7 @@ pub fn run(a: &Args) {
     let (after, slack): (usize, f32) = (a.num("--after", 0), a.num("--slack", 0.05));
     let menu: [&[(f32, f32)]; 6] = [&[(130.0, 200.0)], &[(75.0, 170.0), (130.0, 200.0)], &[(200.0, 220.0)], &[(60.0, 180.0)], &[(100.0, 200.0), (250.0, 250.0)], &[(40.0, 150.0), (130.0, 200.0)]];
     let mut rng = Rng::new(seed);
+    let joins: [&[f32]; 4] = [&[60.0], &[100.0], &[50.0, 150.0], &[80.0, 200.0]];
     let out = Path::new(a.need("--out"));
     let clock = std::time::Instant::now();
     let limit = a.num("--minutes", 60.0f32) * 60.0;
@@ -45,6 +46,11 @@ pub fn run(a: &Args) {
         let par = elite[i].clone();
         let hi = (par.score as usize).saturating_sub(40).max(after + 1);
         let t = after + rng.below(hi - after);
+        // Ahead of whom: the parent, and the best run there is.
+        let mut lines = vec![std::sync::Arc::new(line(&mut p, &g, &par))];
+        if i > 0 {
+            lines.push(std::sync::Arc::new(line(&mut p, &g, &elite[0])));
+        }
         let c = Cfg {
             width,
             branch: 12 + rng.below(8),
@@ -60,9 +66,11 @@ pub fn run(a: &Args) {
             etas: menu[rng.below(menu.len())].to_vec(),
             prefix: par.tape[..t].to_vec(),
             quiet: true,
+            lines,
+            joins: joins[rng.below(4)].to_vec(),
         };
         let f = beam(&mut p, &g, &c);
-        let head = format!("{:5.0} s #{n} parent {:.1} from {t}, {} ticks a step, cell {}, push {:?}:", clock.elapsed().as_secs_f32(), par.score, c.ticks, c.cell, c.etas.iter().map(|e| e.0).collect::<Vec<_>>());
+        let head = format!("{:5.0} s #{n} parent {:.1} from {t}, {} ticks a step, cell {}, push {:?}, join {:?}:", clock.elapsed().as_secs_f32(), par.score, c.ticks, c.cell, c.etas.iter().map(|e| e.0).collect::<Vec<_>>(), c.joins);
         if f.is_empty() {
             println!("{head} nothing in time");
             continue;

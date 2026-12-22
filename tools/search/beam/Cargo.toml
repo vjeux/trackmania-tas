@@ -13,3 +13,5 @@ path = "src/main.rs"
 forkoracle = { path = "../forkoracle" }
 tmsearch = { path = "../tmsearch" }
 ghost = { path = "../../ghost" }
+gbx = { path = "../../gbx" }
+fk = { path = "../../fk/fk" }

@@ -132,6 +132,15 @@ pub fn measure(p: &mut Pool, g: &Goal, mut tape: Vec<u32>) -> Option<Run> {
     Some(Run { tape, score })
 }
 
+/// The run tick by tick, as a guide for others.
+pub fn line(p: &mut Pool, g: &Goal, r: &Run) -> crate::line::Line {
+    p.set_floor(g.floor);
+    p.set_total(g.total);
+    p.acts()[..r.tape.len()].copy_from_slice(&r.tape);
+    let e = p.run(&[Job { from: p.from as u32, n: r.tape.len() as u32, trace: 0, ..Job::NEW }])[0];
+    crate::line::Line::new(&p.trace()[..e.ticks as usize], r.score, p.race_start() as i64)
+}
+
 /// Improve `pool` in place for `o.secs`; the best run is first afterwards.
 pub fn polish(p: &mut Pool, g: &Goal, pool: &mut Vec<Run>, o: &Opt, rng: &mut Rng) -> usize {
     let from = p.from;

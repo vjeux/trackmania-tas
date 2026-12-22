@@ -25,7 +25,13 @@ pub fn run(a: &Args) {
     let st = BodyState { pos: [spot[0], spot[1] + a.num("--h", 2.0f32), spot[2]], quat_wxyz: quat(yaw, a.num("--pitch", 10.0), 0.0), vel: [yaw.to_radians().sin() * v, a.num("--vy", -7.0f32), yaw.to_radians().cos() * v], ang_vel: [0.0; 3] };
     p.set_pose(0, &st);
     let at = |s: u32| from as u32 + if s == 1 { ta as u32 } else { tb as u32 };
+    let turn = a.get("--by") == Some("turn");
     let push = |r: &Res| -> f32 {
+        if turn {
+            // how fast it turns about its own up axis, degrees a second
+            let u = axis(&r.q, 1);
+            return (r.w[0] * u[0] + r.w[1] * u[1] + r.w[2] * u[2]).to_degrees();
+        }
         let dt = r.ticks as f32 * 0.01;
         let ac: [f32; 3] = std::array::from_fn(|i| (r.v[i] - st.vel[i]) / dt + if i == 1 { 25.0 } else { 0.0 });
         let f = axis(&st.quat_wxyz, 2);
@@ -39,7 +45,7 @@ pub fn run(a: &Args) {
     let ia: Vec<u32> = raw.iter().map(|&w| if clock(w, ta) { (w as i64 + shift) as u32 } else { w }).collect();
     let r = p.run(&[1u32, 2].map(|s| Job { parent: s, from: at(s), n: n as u32, acts: top as u32, pose: 0, ..Job::NEW }));
     let (pa, pb) = (push(&r[0]), push(&r[1]));
-    println!("push along the nose: {pa:.1} from tick {ta}, {pb:.1} from tick {tb}");
+    println!("{}: {pa:.1} from tick {ta}, {pb:.1} from tick {tb}", if turn { "turn rate" } else { "push along the nose" });
     let diff: Vec<usize> = (0..ia.len()).filter(|&k| ia[k] != ib[k]).collect();
     let mut trial = |p: &mut Pool, sets: &[Vec<usize>]| -> Vec<f32> {
         let mut out = Vec::new();

@@ -86,7 +86,9 @@ dependencies = [
 name = "tmbeam"
 version = "1.0.0"
 dependencies = [
+ "fk",
  "forkoracle",
+ "gbx",
  "ghost",
  "tmsearch",
 ]

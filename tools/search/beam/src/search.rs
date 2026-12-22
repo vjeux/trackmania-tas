@@ -12,6 +12,7 @@
 //! more and saved, and the two answers must agree bit for bit.
 
 use crate::goal::Goal;
+use crate::line::Line;
 use crate::{die, Args, Rng};
 use forkoracle::inproc::*;
 use std::collections::{HashMap, HashSet};
@@ -93,6 +94,8 @@ fn cell_of(stage: usize, r: &Res, size: f32, fine: u32, race: i64) -> Cell {
     // Where the reactor is in its 0.7 s of full push near a surface: a car with
     // a fresh one and a car with a spent one are not in the same situation.
     let burst = if r.felt == 0 || (r.flags >> 8) & 3 == 0 { 0u64 } else { match race - r.felt as i64 { ..=300 => 1, 301..=700 => 2, 701..=1100 => 3, _ => 4 } };
+    let mute = if r.deaf == u32::MAX { 0u64 } else { ((r.deaf as i64 - race).clamp(0, 1600) as u64).div_ceil(500) };
+    let life = if (r.flags >> 8) & 3 == 0 { 0u64 } else { 1 + ((r.until as i64 - race).clamp(0, 4000) / 2001) as u64 };
     // `fine` halves every bin: the coarse cells keep different ideas apart, the
     // finer ones fill the rest of the population with variants of them.
     let z = (1 << fine) as f32;
@@ -114,7 +117,7 @@ fn cell_of(stage: usize, r: &Res, size: f32, fine: u32, race: i64) -> Cell {
     let slip = if along > 0.96 { 3 } else if along > 0.75 { 2 } else { (along > 0.0) as u16 };
     let tilt = if u[1] > 0.9 { 3 } else if u[1] > 0.5 { 2 } else { (u[1] > -0.5) as u16 };
     let mut h = 0x9E37_79B9_7F4A_7C15u64;
-    for x in [stage as u64, f(r.p[0], size) as u16 as u64, f(r.p[1], size * 0.5) as u16 as u64, f(r.p[2], size) as u16 as u64, hv as u64, (sp * z / 6.0) as u64, closing as u64 * 16 + (slip * 4 + tilt) as u64, ((r.flags >> 8) & 15) as u64 * 2 + (r.flags & 15 == 0) as u64, burst * 2 + (r.flags >> 7 & 1) as u64] {
+    for x in [stage as u64, f(r.p[0], size) as u16 as u64, f(r.p[1], size * 0.5) as u16 as u64, f(r.p[2], size) as u16 as u64, hv as u64, (sp * z / 6.0) as u64, closing as u64 * 16 + (slip * 4 + tilt) as u64, ((r.flags >> 8) & 15) as u64 * 2 + (r.flags & 15 == 0) as u64, burst * 2 + (r.flags >> 7 & 1) as u64, mute * 4 + life] {
         h = (h ^ x).wrapping_mul(0xff51_afd7_ed55_8ccd);
         h ^= h >> 32;
     }
@@ -163,6 +166,9 @@ pub struct Cfg {
     /// Start from this state of a run instead of the start line.
     pub prefix: Vec<u32>,
     pub quiet: bool,
+    /// Runs of ours to be ahead of, and the pushes a car may join them with.
+    pub lines: Vec<std::sync::Arc<Line>>,
+    pub joins: Vec<f32>,
 }
 
 const MAX_SCORES: usize = 6;
@@ -186,7 +192,8 @@ pub fn beam(p: &mut Pool, g: &Goal, c: &Cfg) -> Vec<Finish> {
         }
         c.prefix.iter().copied().chain(ms.iter().rev().flat_map(|&i| m.list[i].clone())).collect()
     };
-    let scores = c.etas.len() + 1;
+    let joins = if c.lines.is_empty() { 0 } else { c.joins.len() };
+    let scores = c.etas.len() + 1 + joins;
     assert!(scores <= MAX_SCORES);
     let mut pop: Vec<Live> = vec![Live { slot: NONE, node: NONE, stage: 0, r: Res::default(), hold: 2 }];
     let t0 = c.prefix.len();
@@ -216,6 +223,7 @@ pub fn beam(p: &mut Pool, g: &Goal, c: &Cfg) -> Vec<Finish> {
     let (mut runs, mut checked, mut differ, mut lost) = (0usize, 0usize, 0usize, 0usize);
     let clock = std::time::Instant::now();
     let a_line = 50;
+    let mut late = 0usize;
     let steps = ((c.limit * 100.0 - t0 as f32) / k as f32) as usize;
     for step in 0..steps {
         let now = t0 + step * k;
@@ -262,7 +270,10 @@ pub fn beam(p: &mut Pool, g: &Goal, c: &Cfg) -> Vec<Finish> {
                         for (q, &(a, vm)) in c.etas.iter().enumerate() {
                             s[q] = g.eta(stage, &r.p, &r.v, a, vm);
                         }
-                        s[scores - 1] = g.distance(stage, &r.p) - 1.6 * speed(r);
+                        s[c.etas.len()] = g.distance(stage, &r.p) - 1.6 * speed(r);
+                        for q in 0..joins {
+                            s[c.etas.len() + 1 + q] = c.lines.iter().map(|l| l.to_go(r, race, c.joins[q])).fold(90.0, f32::min);
+                        }
                         *o = Some((stage, cell, s));
                     }
                 });
@@ -295,6 +306,19 @@ pub fn beam(p: &mut Pool, g: &Goal, c: &Cfg) -> Vec<Finish> {
         if alive == 0 {
             println!("  the population died at {:.2} s", now as f32 / 100.0);
             break;
+        }
+        if joins > 0 {
+            let q = scores - 1;
+            let soonest = (now + k) as f32 * 0.01 + info[order[q][0] as usize].unwrap().2[q];
+            // The guide knows pushes, not walls: just before a hit that the run
+            // used, nobody seems able to make it. Give them time to be past it.
+            late = if soonest > c.limit + 0.3 { late + k } else { 0 };
+            if late >= 60 {
+                if !c.quiet {
+                    println!("  given up at {:.2} s: nobody would finish before {soonest:.2} s", (now + k) as f32 / 100.0);
+                }
+                break;
+            }
         }
         let mut seen: HashSet<u64> = HashSet::new();
         let mut pick: Vec<u32> = Vec::with_capacity(c.width);
@@ -439,9 +463,18 @@ pub fn run(a: &Args) {
         }).collect(),
         prefix: Vec::new(),
         quiet: a.get("--quiet").is_some(),
+        lines: Vec::new(),
+        joins: Vec::new(),
     };
     let mut p = crate::pool(a, 2 * c.width + 1);
-    let c = Cfg { prefix: a.get("--tape").map(|t| { let mut v = crate::phys::load(t, p.from); v.truncate(a.num("--at", 0)); v }).unwrap_or_default(), ..c };
+    let mut lines = Vec::new();
+    for t in a.all("--line") {
+        let tape = crate::phys::load(t, p.from);
+        let r = crate::polish::measure(&mut p, &g, tape).unwrap_or_else(|| die(format!("{t} does not finish")));
+        lines.push(std::sync::Arc::new(crate::polish::line(&mut p, &g, &r)));
+    }
+    let joins = a.get("--joins").unwrap_or("60,130").split(',').map(|x| x.parse().unwrap_or_else(|_| die("--joins a,b"))).collect();
+    let c = Cfg { prefix: a.get("--tape").map(|t| { let mut v = crate::phys::load(t, p.from); v.truncate(a.num("--at", 0)); v }).unwrap_or_default(), lines, joins, ..c };
     let f = beam(&mut p, &g, &c);
     let from = p.from;
     drop(p);

@@ -121,6 +121,11 @@ pub struct Res {
     /// there and gone by 1.5 s; one thruster that loses the surface starts it
     /// again (`tmbeam lab --sweep age=..`).
     pub felt: u32,
+    /// The race clock (ms) at which the reactor ends.
+    pub until: u32,
+    /// The race clock until which the car does not listen to steering in the
+    /// air: 1.5 s after it leaves water. u32::MAX = never been in any.
+    pub deaf: u32,
 }
 
 /// One tick of input: steer i8, gas bit 8, brake bit 9.

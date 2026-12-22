@@ -8,11 +8,13 @@ mod climb;
 mod drive;
 mod engine;
 mod fast;
+mod film;
 mod gates;
 mod goal;
 mod graft;
 mod ground;
 mod lab;
+mod line;
 mod pages;
 mod peek;
 mod phys;
@@ -150,6 +152,7 @@ fn main() {
         Some("pages") => pages::run(&a),
         Some("fast") => fast::run(&a),
         Some("lab") => lab::run(&a),
+        Some("film") => film::run(&a),
         Some("graft") => graft::run(&a),
         Some("climb") => climb::run(&a),
         Some("peek") => peek::run(&a),

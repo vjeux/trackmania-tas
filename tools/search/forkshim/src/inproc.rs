@@ -287,7 +287,8 @@ unsafe fn read_state(w: &Worker) -> Res {
     r.ticks = w.ran;
     let v = |o: usize| *((h.vis as usize + o) as *const u32);
     r.air = [f32::from_bits(v(0x180)), f32::from_bits(v(0x184)), f32::from_bits(v(0x188))];
-    r.felt = *((h.car as usize + 0x13c8) as *const u32);
+    let car = |o: usize| *((h.car as usize + o) as *const u32);
+    (r.felt, r.until, r.deaf) = (car(0x13c8), car(0x13c0).wrapping_add(car(0x13cc)), car(0x13b0));
     let wet = (*((h.car as usize + 0x139c) as *const u32) != 0) as u32;
     let mut f = ((v(0x88) >> 20) & 1) << 4 | ((v(0x88) >> 19) & 1) << 5 | ((v(0x88) >> 18) & 1) << 6 | wet << 7 | (v(0x174) & 3) << 8 | (v(0x178) & 3) << 10;
     for k in 0..4 {
