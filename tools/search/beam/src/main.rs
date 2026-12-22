@@ -23,6 +23,7 @@ mod probe;
 mod search;
 mod timer;
 mod trace;
+mod value;
 
 use engine::{Act, Engine, Out};
 use std::path::{Path, PathBuf};
@@ -150,6 +151,7 @@ fn main() {
         Some("smoke") => smoke(&a),
         Some("search") => search::run(&a),
         Some("rank") => search::rank(&a),
+        Some("learn") => value::run(&a),
         Some("pages") => pages::run(&a),
         Some("fast") => fast::run(&a),
         Some("lab") => lab::run(&a),

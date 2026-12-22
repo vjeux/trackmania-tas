@@ -72,6 +72,9 @@ pub fn run(a: &Args) {
             more: Vec::new(),
             until: 0,
             tail: 0,
+            value: a.get("--value").map(|f| std::sync::Arc::new(crate::value::Net::load(f))),
+            share: a.num("--share", 4),
+            record: None,
         };
         let f = beam(&mut p, &g, &c);
         let head = format!("{:5.0} s #{n} parent {:.1} from {t}, {} ticks a step, cell {}, push {:?}, join {:?}:", clock.elapsed().as_secs_f32(), par.score, c.ticks, c.cell, c.etas.iter().map(|e| e.0).collect::<Vec<_>>(), c.joins);

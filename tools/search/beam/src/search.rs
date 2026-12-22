@@ -13,6 +13,7 @@
 
 use crate::goal::Goal;
 use crate::line::Line;
+use crate::value::{Net, Row};
 use crate::{die, Args, Rng};
 use forkoracle::inject::BodyState;
 use forkoracle::inproc::*;
@@ -203,6 +204,12 @@ pub struct Cfg {
     pub until: usize,
     /// How many ticks after the first car is through to go on.
     pub tail: usize,
+    /// The time to the finish as learned from earlier searches (`tmbeam learn`),
+    /// and how many places it fills for each one that another score fills.
+    pub value: Option<std::sync::Arc<Net>>,
+    pub share: usize,
+    /// Write every state kept, with how soon its best drive finished.
+    pub record: Option<PathBuf>,
 }
 
 /// Drive a tape from the start line into a slot: the state, and which targets
@@ -220,7 +227,7 @@ fn enter(p: &mut Pool, g: &Goal, tape: &[u32], slot: u32, at: usize) -> Option<(
     Some((stage, r))
 }
 
-const MAX_SCORES: usize = 6;
+const MAX_SCORES: usize = 7;
 
 pub fn beam(p: &mut Pool, g: &Goal, c: &Cfg) -> Vec<Finish> {
     let m = Macros::new(c.ticks, c.extra, c.seed);
@@ -244,8 +251,13 @@ pub fn beam(p: &mut Pool, g: &Goal, c: &Cfg) -> Vec<Finish> {
     };
     let joins = if c.lines.is_empty() { 0 } else { c.joins.len() };
     let past = (c.until > 0) as usize;
-    let scores = c.etas.len() + 1 + joins + past;
+    let known = c.etas.len() + 1 + joins + past;
+    let scores = known + c.value.is_some() as usize;
     assert!(scores <= MAX_SCORES);
+    // Whose turn it is to fill a place.
+    let turns: Vec<usize> = (0..known).chain(std::iter::repeat_n(known, if c.value.is_some() { c.share } else { 0 })).collect();
+    let mut rows: Vec<Row> = Vec::new();
+    let mut last = c.prefix.len();
     let mut pop: Vec<Live> = vec![Live { start: 0, pose: NONE, slot: NONE, node: NONE, stage: 0, r: Res::default(), hold: 2 }];
     let t0 = c.prefix.len();
     if t0 > 0 {
@@ -307,8 +319,9 @@ pub fn beam(p: &mut Pool, g: &Goal, c: &Cfg) -> Vec<Finish> {
             for (t, out) in info.chunks_mut(ch).enumerate() {
                 let (res, who, pop, closed, aim) = (&res, &who, &pop, &closed, &aim);
                 s.spawn(move || {
-                    for (i, o) in out.iter_mut().enumerate() {
-                        let i = t * ch + i;
+                    let (mut ask, mut on): (Vec<Row>, Vec<usize>) = (Vec::new(), Vec::new());
+                    for (j, o) in out.iter_mut().enumerate() {
+                        let i = t * ch + j;
                         let r = &res[i];
                         if r.flags & OK == 0 || r.flags & (FELL | ENDED) != 0 || r.finish != u32::MAX || !r.p.iter().all(|x| x.is_finite()) || (c.only != 0 && (r.flags >> 8) & 3 != 0 && (r.flags >> 10) & 3 != c.only) {
                             continue;
@@ -316,7 +329,14 @@ pub fn beam(p: &mut Pool, g: &Goal, c: &Cfg) -> Vec<Finish> {
                         let par = &pop[who[i].0 as usize];
                         let stage = g.advance2(par.stage, r.cps, if par.slot == NONE { &r.p } else { &par.r.p }, &r.p);
                         let cell = cell_of(stage, r, c.cell, 0, race);
+                        let mut value = || {
+                            if c.value.is_some() {
+                                ask.push(Row::of(stage, r, race, now + k));
+                                on.push(j);
+                            }
+                        };
                         if c.until > 0 && stage >= c.until {
+                            value();
                             let go = c.lines.iter().map(|l| l.to_go(r, race, c.joins[0])).fold(90.0, f32::min);
                             let on = c.etas.iter().map(|&(a, vm)| g.eta(stage, &r.p, &r.v, a, vm)).sum::<f32>() / c.etas.len() as f32;
                             *o = Some((stage, cell, [if c.lines.is_empty() { on } else { go }; MAX_SCORES]));
@@ -326,6 +346,7 @@ pub fn beam(p: &mut Pool, g: &Goal, c: &Cfg) -> Vec<Finish> {
                         if c.closed && closed.get(&cell).is_some_and(|&first| step > first + c.grace + cross) {
                             continue;
                         }
+                        value();
                         let mut s = [0.0; MAX_SCORES];
                         for (q, &(a, vm)) in c.etas.iter().enumerate() {
                             s[q] = aim.eta(stage, &r.p, &r.v, a, vm);
@@ -336,9 +357,18 @@ pub fn beam(p: &mut Pool, g: &Goal, c: &Cfg) -> Vec<Finish> {
                         }
                         if past > 0 {
                             let (a, vm) = c.etas[c.etas.len() / 2];
-                            s[scores - 1] = g.eta(stage, &r.p, &r.v, a, vm);
+                            s[known - 1] = g.eta(stage, &r.p, &r.v, a, vm);
                         }
                         *o = Some((stage, cell, s));
+                    }
+                    if let Some(net) = &c.value {
+                        for (&j, v) in on.iter().zip(net.go(&ask)) {
+                            let o = out[j].as_mut().unwrap();
+                            o.2[known] = v;
+                            if c.until > 0 && o.0 >= c.until {
+                                o.2 = [v; MAX_SCORES];
+                            }
+                        }
                     }
                 });
             }
@@ -358,6 +388,7 @@ pub fn beam(p: &mut Pool, g: &Goal, c: &Cfg) -> Vec<Finish> {
                 }
             }
         }
+        last = now + k;
         // Every later step is a later finish.
         if through.iter().map(|t| t.tick).min().is_some_and(|first| now + k >= first + c.tail) {
             break;
@@ -381,7 +412,7 @@ pub fn beam(p: &mut Pool, g: &Goal, c: &Cfg) -> Vec<Finish> {
         }
         // Not for one section: the limit is then the section's, not the race's.
         if joins > 0 && c.until == 0 {
-            let q = scores - 1;
+            let q = known - 1;
             let soonest = (now + k) as f32 * 0.01 + info[order[q][0] as usize].unwrap().2[q];
             // The guide knows pushes, not walls: just before a hit that the run
             // used, nobody seems able to make it. Give them time to be past it.
@@ -407,7 +438,7 @@ pub fn beam(p: &mut Pool, g: &Goal, c: &Cfg) -> Vec<Finish> {
             let mut at = [0usize; MAX_SCORES];
             loop {
                 let before = pick.len();
-                for q in 0..scores {
+                for &q in &turns {
                     while at[q] < order[q].len() && pick.len() < c.width {
                         let i = order[q][at[q]] as usize;
                         at[q] += 1;
@@ -456,6 +487,9 @@ pub fn beam(p: &mut Pool, g: &Goal, c: &Cfg) -> Vec<Finish> {
             }
             let (pi, a) = who[i];
             tree.push((pop[pi as usize].node, a));
+            if c.record.is_some() {
+                rows.push(Row::of(info[i].unwrap().0, &res[i], race, now + k));
+            }
             next.push(Live { start: pop[pi as usize].start, pose: NONE, slot: bank + s as u32, node: tree.len() as u32 - 1, stage: info[i].unwrap().0, r: res[i], hold: m.hold[a as usize] });
         }
         for &i in &pick {
@@ -476,6 +510,10 @@ pub fn beam(p: &mut Pool, g: &Goal, c: &Cfg) -> Vec<Finish> {
             println!("  {:5.2} s {:7} tried {:6} open {:6} in {:5} cells kept  {}  [{:.0} s]", (now + k) as f32 / 100.0, jobs.len(), alive, pick.len(), ncells, lead.join(" | "), clock.elapsed().as_secs_f32());
         }
         pop = next;
+    }
+    if let Some(f) = &c.record {
+        crate::value::settle(&mut rows, |i| tree[i].0, through.iter().filter(|t| c.until == 0 || t.worth == t.tick as f32).map(|t| (t.node, t.tick)), last);
+        crate::value::write(f, &rows);
     }
     let found = through.len();
     through.sort_by(|a, b| a.worth.total_cmp(&b.worth));
@@ -665,6 +703,9 @@ pub fn run(a: &Args) {
         more: Vec::new(),
         until: a.get("--until").map(|n| 1 + target(&g, n)).unwrap_or(0),
         tail: a.num("--tail", 0),
+        value: a.get("--value").map(|f| std::sync::Arc::new(Net::load(f))),
+        share: a.num("--share", 4),
+        record: a.get("--record").map(PathBuf::from),
     };
     let files = tape_files(a);
     let mut p = crate::pool(a, 2 * c.width + 1 + files.len());
