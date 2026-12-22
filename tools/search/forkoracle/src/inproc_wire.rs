@@ -32,6 +32,9 @@ pub struct Header {
     pub acts: u64,
     pub trace: u64,
     pub slots: u64,
+    /// The dyna body record, and the pool of poses a job may start from.
+    pub bodyrec: u64,
+    pub poses: u64,
     pub chunk: u64,
     /// A job stops early below this height.
     pub floor: f32,
@@ -62,7 +65,12 @@ pub struct Job {
     pub acts: u32,
     /// Offset into the trace pool, one `Res` a tick, or NONE.
     pub trace: u32,
+    /// Index of a pose to put the car in before the first tick, or NONE.
+    pub pose: u32,
 }
+
+/// The 88-byte body record and the vehicle's own 52-byte copy of it.
+pub const POSE_BYTES: usize = 88 + 52;
 
 pub const OK: u32 = 1 << 16;
 pub const FELL: u32 = 1 << 17;

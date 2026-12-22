@@ -8,6 +8,7 @@ mod engine;
 mod fast;
 mod gates;
 mod goal;
+mod lab;
 mod pages;
 mod phys;
 mod search;
@@ -21,6 +22,9 @@ pub struct Args(Vec<String>);
 impl Args {
     pub fn get(&self, k: &str) -> Option<&str> {
         self.0.iter().position(|a| a == k).and_then(|i| self.0.get(i + 1)).map(|s| s.as_str())
+    }
+    pub fn all(&self, k: &str) -> Vec<&str> {
+        (0..self.0.len()).filter(|&i| self.0[i] == k).filter_map(|i| self.0.get(i + 1)).map(|s| s.as_str()).collect()
     }
     pub fn need(&self, k: &str) -> &str {
         self.get(k).unwrap_or_else(|| die(format!("{k} is required")))
@@ -137,6 +141,7 @@ fn main() {
         Some("search") => search::run(&a),
         Some("pages") => pages::run(&a),
         Some("fast") => fast::run(&a),
+        Some("lab") => lab::run(&a),
         Some("gates") => gates::run(&a),
         Some("drive") => drive::run(&a),
         Some("trace") => trace::run(&a),

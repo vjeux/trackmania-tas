@@ -43,7 +43,7 @@ pub fn run(a: &Args) {
     let end: usize = a.num("--end", 1300);
     let every = 20;
     p.acts()[..tape.len()].copy_from_slice(&tape);
-    let jobs: Vec<Job> = (1..end / every).map(|i| Job { parent: NONE, out: i as u32, from: from as u32, n: (i * every) as u32, acts: 0, trace: NONE }).collect();
+    let jobs: Vec<Job> = (1..end / every).map(|i| Job { parent: NONE, out: i as u32, from: from as u32, n: (i * every) as u32, acts: 0, trace: NONE, pose: NONE }).collect();
     let at = p.run(&jobs);
     let m = Macros::new(10, 0, 1);
     let (drives, steps) = (260usize, 6usize);
@@ -61,7 +61,7 @@ pub fn run(a: &Args) {
                 let x = &m.list[rng.below(20)];
                 p.acts()[base + j * len + s * 10..base + j * len + s * 10 + 10].copy_from_slice(x);
             }
-            jobs.push(Job { parent: i as u32 + 1, out: NONE, from: (from + (i + 1) * every) as u32, n: len as u32, acts: (base + j * len) as u32, trace: (j * len) as u32 });
+            jobs.push(Job { parent: i as u32 + 1, out: NONE, from: (from + (i + 1) * every) as u32, n: len as u32, acts: (base + j * len) as u32, trace: (j * len) as u32, pose: NONE });
         }
     }
     let res = p.run(&jobs);

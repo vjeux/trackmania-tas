@@ -347,6 +347,14 @@ unsafe fn job(w: &mut Worker, j: usize) {
         *((r + 8) as *mut f32) = ((a >> 8) & 1) as f32;
         *((r + 12) as *mut f32) = ((a >> 9) & 1) as f32;
     }
+    if jb.pose != NONE {
+        let src = hp.add(h.poses as usize + jb.pose as usize * POSE_BYTES);
+        for (to, from, n) in [(h.bodyrec as usize, 0usize, 88usize), (h.body as usize, 88, 52)] {
+            open_page(w, to & !(PAGE - 1));
+            open_page(w, (to + n - 1) & !(PAGE - 1));
+            std::ptr::copy_nonoverlapping(src.add(from), to as *mut u8, n);
+        }
+    }
     w.left = jb.n;
     w.ran = 0;
     w.fell = false;

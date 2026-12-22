@@ -37,6 +37,7 @@ unsafe impl Send for Pool {}
 const MAX_JOBS: usize = 1 << 20;
 const MAX_ACTS: usize = 16 << 20;
 const MAX_TRACE: usize = 4 << 20;
+const MAX_POSES: usize = 1 << 18;
 
 impl Pool {
     pub fn start(mut srv: ForkServer, start_offset_ms: i32, workers: usize, slots: usize, path: &Path) -> Result<Pool, String> {
@@ -47,7 +48,9 @@ impl Pool {
         let results = up(jobs + MAX_JOBS * std::mem::size_of::<Job>());
         let acts = up(results + MAX_JOBS * std::mem::size_of::<Res>());
         let trace = up(acts + MAX_ACTS * 4);
-        let first = up(trace + MAX_TRACE * std::mem::size_of::<Res>());
+        let poses = up(trace + MAX_TRACE * std::mem::size_of::<Res>());
+        let first = up(poses + MAX_POSES * POSE_BYTES);
+        let bodyrec = c.body.ok_or("the car has no body at the start")?.addr;
         let size = first + slots * SLOT_BYTES;
         let f = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(true).open(path).map_err(|e| e.to_string())?;
         f.set_len(size as u64).map_err(|e| e.to_string())?;
@@ -64,6 +67,8 @@ impl Pool {
             h.cps = c.participant + car::CP_COUNT_IN_PARTICIPANT;
             h.input = srv.base;
             (h.jobs, h.results, h.acts, h.trace, h.slots) = (jobs as u64, results as u64, acts as u64, trace as u64, first as u64);
+            h.bodyrec = bodyrec;
+            h.poses = poses as u64;
             h.chunk = 12;
             h.floor = f32::NEG_INFINITY;
             h.magic = MAGIC;
@@ -95,6 +100,17 @@ impl Pool {
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
         Ok(())
+    }
+
+    /// Put a pose in the pool: `(w,x,y,z)`, position, velocity, spin.
+    pub fn set_pose(&mut self, i: usize, st: &crate::inject::BodyState) {
+        assert!(i < MAX_POSES);
+        let mut b = Vec::with_capacity(POSE_BYTES);
+        b.extend_from_slice(&st.record());
+        for f in st.quat_wxyz.iter().chain(&st.pos).chain(&st.vel).chain(&st.ang_vel) {
+            b.extend_from_slice(&f.to_le_bytes());
+        }
+        unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), self.at::<u8>(self.h().poses).add(i * POSE_BYTES), POSE_BYTES) }
     }
 
     /// Jobs stop once the engine has credited this many gates.

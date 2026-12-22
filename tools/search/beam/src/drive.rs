@@ -50,7 +50,7 @@ pub fn run(a: &Args) {
     let every: usize = a.num("--every", 25);
     let n = tape.len();
     p.acts()[..n].copy_from_slice(&tape);
-    let r = p.run(&[Job { parent: NONE, out: 1, from: from as u32, n: n as u32, acts: 0, trace: 0 }])[0];
+    let r = p.run(&[Job { parent: NONE, out: 1, from: from as u32, n: n as u32, acts: 0, trace: 0, pose: NONE }])[0];
     let tr: Vec<Res> = p.trace()[..r.ticks as usize].to_vec();
     let mut prev = 0usize;
     for t in 0..tr.len() {
@@ -69,7 +69,7 @@ pub fn run(a: &Args) {
     for (g, b) in [(true, false), (true, true), (false, false), (false, true)] {
         for s in [-127i8, 0, 127] {
             p.acts()[k..k + fan].fill(pack(s, g, b));
-            jobs.push(Job { parent: 1, out: NONE, from: (from + n) as u32, n: fan as u32, acts: k as u32, trace: (jobs.len() * fan) as u32 });
+            jobs.push(Job { parent: 1, out: NONE, from: (from + n) as u32, n: fan as u32, acts: k as u32, trace: (jobs.len() * fan) as u32, pose: NONE });
             k += fan;
         }
     }

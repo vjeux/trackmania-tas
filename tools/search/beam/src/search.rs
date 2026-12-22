@@ -163,7 +163,7 @@ pub fn beam(p: &mut Pool, g: &Goal, c: &Cfg) -> Vec<Finish> {
             for b in 0..branch {
                 let a = if b == 0 { l.hold } else { m.sample(&mut rng, &l.r) };
                 if tried.insert(a) {
-                    jobs.push(Job { parent: l.slot, out: NONE, from, n: k as u32, acts: (a * k) as u32, trace: NONE });
+                    jobs.push(Job { parent: l.slot, out: NONE, from, n: k as u32, acts: (a * k) as u32, trace: NONE, pose: NONE });
                     who.push((i as u32, a as u16));
                 }
             }
@@ -188,7 +188,7 @@ pub fn beam(p: &mut Pool, g: &Goal, c: &Cfg) -> Vec<Finish> {
                         let par = &pop[who[i].0 as usize];
                         let stage = g.advance(par.stage, r.cps, &r.p);
                         let dt = k as f32 * 0.01;
-                        let a: [f32; 3] = std::array::from_fn(|j| ((r.v[j] - par.r.v[j]) / dt).clamp(-40.0, 40.0));
+                        let a: [f32; 3] = std::array::from_fn(|j| ((r.v[j] - par.r.v[j]) / dt).clamp(-100.0, 100.0));
                         let d = g.distance(stage, &r.p);
                         *o = Some((stage, cell_of(stage, r, c.cell, 0), [d, g.ahead(stage, &r.p, &r.v, &a, 0.5), g.ahead(stage, &r.p, &r.v, &a, 1.2), d - 1.6 * speed(r)]));
                     }
