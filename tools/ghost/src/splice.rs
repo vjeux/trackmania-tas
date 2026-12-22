@@ -345,6 +345,9 @@ pub fn cmd(a: &[String]) {
             let first = rd.ents.iter().filter_map(|e| e.times.first().copied()).min();
             rd.start_ms = first.unwrap_or(0);
             rd.end_ms = last.unwrap_or(declared as i32);
+            for e in rd.ents.iter_mut() {
+                e.u03 = e.u03.min(rd.end_ms);
+            }
             // An entity left with no samples crashes the game client on import
             // (see `ghost trim`), so it is removed and the count is printed.
             let before = rd.ents.len();

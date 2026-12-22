@@ -360,17 +360,17 @@ pub fn run(path: &str, a: &[String]) -> Report {
         Ok(d) => {
             let last = d.samples.last().map(|s| s.time_ms).unwrap_or(0) as i64;
             let end = d.end_ms as i64;
+            // A car also says for itself when it ends, apart from its samples,
+            // and the game draws it until then.
+            let ends = |e: &gbx::record::EntInfo| {
+                let own = if e.class_id == Some(gbx::record::CLASS_CSCENEVEHICLEVIS) { e.end_ms } else { 0 };
+                e.t_last.unwrap_or(0).max(own) as i64
+            };
             let over: Vec<String> = d
                 .ents
                 .iter()
-                .filter(|e| e.t_last.unwrap_or(0) as i64 > last + 2000)
-                .map(|e| {
-                    format!(
-                        "0x{:08X} runs to {}",
-                        e.class_id.unwrap_or(0),
-                        secs(e.t_last.unwrap_or(0) as i64)
-                    )
-                })
+                .filter(|e| ends(e) > last + 2000)
+                .map(|e| format!("0x{:08X} runs to {}", e.class_id.unwrap_or(0), secs(ends(e))))
                 .collect();
             if end > last + 2000 || !over.is_empty() {
                 r.add(
@@ -387,7 +387,7 @@ pub fn run(path: &str, a: &[String]) -> Report {
                         if over.is_empty() {
                             String::new()
                         } else {
-                            format!(", and {} other entity/entities outlive it ({})", over.len(), over.join(", "))
+                            format!(", and {} of its entities outlive it ({})", over.len(), over.join(", "))
                         },
                         last
                     ),
