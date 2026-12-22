@@ -787,12 +787,29 @@ fn log(s: &[u8]) {
     }
 }
 
-fn logn(prefix: &[u8], v: u64) {
-    let mut o = Vec::with_capacity(64);
-    o.extend_from_slice(prefix);
-    utoa(v, &mut o);
-    o.push(b'\n');
-    log(&o);
+/// NO ALLOCATION: fault handlers call this, and a fault can land inside malloc
+/// itself (the input array shares its edge pages with heap chunks). Allocating
+/// there waits for the arena lock the interrupted malloc already holds.
+fn logn(prefix: &[u8], mut v: u64) {
+    let mut o = [0u8; 160];
+    let mut n = prefix.len().min(130);
+    o[..n].copy_from_slice(&prefix[..n]);
+    let (mut d, mut k) = ([0u8; 20], 0);
+    loop {
+        d[k] = b'0' + (v % 10) as u8;
+        k += 1;
+        v /= 10;
+        if v == 0 {
+            break;
+        }
+    }
+    while k > 0 {
+        k -= 1;
+        o[n] = d[k];
+        n += 1;
+    }
+    o[n] = b'\n';
+    log(&o[..n + 1]);
 }
 
 pub fn utoa(mut v: u64, out: &mut Vec<u8>) {

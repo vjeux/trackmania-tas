@@ -20,6 +20,7 @@ pub mod clock;
 pub mod finish;
 #[path = "inproc_wire.rs"]
 pub mod inproc_wire;
+pub mod inproc;
 pub mod tickhook_sig;
 pub mod forksrv;
 pub mod tree;

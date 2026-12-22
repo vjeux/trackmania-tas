@@ -28,6 +28,27 @@ extern "C" {
     fn mallopt(p: c_int, v: c_int) -> c_int;
     fn malloc(n: usize) -> *mut c_void;
     fn free(p: *mut c_void);
+    fn memcmp(a: *const c_void, b: *const c_void, n: usize) -> c_int;
+    fn getppid() -> c_int;
+}
+
+/// The KERNEL writes to one page behind our back: the restartable-sequences
+/// area in the thread block, on every preemption. Read-only, that write fails
+/// on the way out of the kernel, and again while the SIGSEGV for it is being
+/// delivered, so the process dies without a word. Hand the area back first.
+unsafe fn drop_rseq() {
+    let off = dlsym(std::ptr::null_mut(), b"__rseq_offset\0".as_ptr() as *const c_char) as *const isize;
+    let size = dlsym(std::ptr::null_mut(), b"__rseq_size\0".as_ptr() as *const c_char) as *const u32;
+    if off.is_null() || size.is_null() || *size == 0 {
+        return;
+    }
+    let tp: usize;
+    std::arch::asm!("mov {}, fs:0", out(reg) tp);
+    let r = syscall(334, tp.wrapping_add_signed(*off), 32usize, 1usize, 0x5305_3053usize);
+    if r != 0 {
+        log(b"FKSHIM inproc: could not unregister rseq\n");
+        _exit(93)
+    }
 }
 #[repr(C)]
 struct StackT {
@@ -145,16 +166,27 @@ unsafe fn slot(w: &Worker, i: u32) -> *mut u8 {
 unsafe fn save(w: &mut Worker, i: u32) -> bool {
     let s = slot(w, i);
     let len = w.stack_top - w.engine_rsp;
-    if w.n > SLOT_PAGES || len > SLOT_STACK {
+    if len > SLOT_STACK {
         return false;
     }
     let h = s as *mut u64;
-    *h = w.n as u64;
-    *h.add(1) = w.engine_rsp as u64;
+    // Only what differs from the base: the open list is every page ANY state
+    // of this worker ever wrote.
+    let mut m = 0;
     for k in 0..w.n {
-        *h.add(8 + k) = w.addr[k] as u64;
-        std::ptr::copy_nonoverlapping(w.addr[k] as *const u8, s.add(PAGE + SLOT_STACK + k * PAGE), PAGE);
+        let pg = w.addr[k] as *const c_void;
+        if memcmp(pg, w.base.add(k * PAGE) as *const c_void, PAGE) == 0 {
+            continue;
+        }
+        if m == SLOT_PAGES {
+            return false;
+        }
+        *h.add(8 + m) = w.addr[k] as u64;
+        std::ptr::copy_nonoverlapping(pg as *const u8, s.add(PAGE + SLOT_STACK + m * PAGE), PAGE);
+        m += 1;
     }
+    *h = m as u64;
+    *h.add(1) = w.engine_rsp as u64;
     std::ptr::copy_nonoverlapping(w.engine_rsp as *const u8, s.add(PAGE), len);
     true
 }
@@ -189,7 +221,7 @@ unsafe fn read_state(w: &Worker) -> Res {
     let mut r = Res::default();
     std::ptr::copy_nonoverlapping(h.body as *const u8, &mut r as *mut Res as *mut u8, 13 * 4);
     r.cps = *(h.cps as *const u32);
-    r.finish = *(h.finish as *const u32);
+    r.finish = if h.total != 0 && r.cps >= h.total { w.ran } else { u32::MAX };
     r.ticks = w.ran;
     let v = |o: usize| *((h.vis as usize + o) as *const u32);
     let mut f = ((v(0x88) >> 20) & 1) << 4 | (v(0x174) & 3) << 8 | (v(0x178) & 3) << 10;
@@ -211,7 +243,7 @@ pub unsafe fn on_tick() {
         *w.trace = read_state(w);
         w.trace = w.trace.add(1);
     }
-    if w.ran >= w.left || w.fell || *(h.finish as *const u32) != u32::MAX {
+    if w.ran >= w.left || w.fell || (h.total != 0 && *(h.cps as *const u32) >= h.total) {
         swtch(&mut w.engine_rsp, w.ctl_rsp);
     }
 }
@@ -251,6 +283,10 @@ unsafe extern "C" fn controller() -> ! {
     let w = w();
     // The engine is parked in `start`: that is the base state.
     w.base_rsp = w.engine_rsp;
+    if w.stack_top - w.base_rsp > SLOT_STACK {
+        log(b"FKSHIM inproc: the engine's stack is too deep\n");
+        _exit(93)
+    }
     std::ptr::copy_nonoverlapping(w.base_rsp as *const u8, w.base_stack, w.stack_top - w.base_rsp);
     for r in &w.reg[..w.nreg] {
         if mprotect(r.0 as *mut c_void, r.1 - r.0, 1) != 0 {
@@ -259,7 +295,10 @@ unsafe extern "C" fn controller() -> ! {
         }
     }
     let h = &*w.hdr;
-    let mut gen = h.gen.load(Ordering::SeqCst);
+    // One BEHIND the current batch: a worker that replaces a dead one has to
+    // join the batch in progress, or nobody is left to finish it.
+    let mut gen = h.gen.load(Ordering::SeqCst).wrapping_sub(1);
+    let parent = getppid();
     h.ready.fetch_add(1, Ordering::SeqCst);
     loop {
         let mut spin = 0u32;
@@ -274,16 +313,26 @@ unsafe extern "C" fn controller() -> ! {
             }
             spin += 1;
             if spin > 2000 {
-                syscall(202, &h.gen as *const AtomicU32, 0 /* FUTEX_WAIT, shared */, gen, 0usize, 0usize, 0u32);
+                let ts = [1i64, 0];
+                syscall(202, &h.gen as *const AtomicU32, 0 /* FUTEX_WAIT, shared */, gen, ts.as_ptr(), 0usize, 0u32);
+                if getppid() != parent {
+                    _exit(0) // the driver is gone
+                }
             } else {
                 std::hint::spin_loop();
             }
         }
         loop {
+            // The batch number travels with the job counter: a worker late from
+            // the last batch must never take an index of the next one.
+            let x = h.next.load(Ordering::Acquire);
             let n = h.njobs.load(Ordering::Acquire);
-            let a = h.next.fetch_add(h.chunk, Ordering::AcqRel);
-            if a >= n {
+            let a = x & 0xffff_ffff;
+            if (x >> 32) as u32 != gen || a >= n {
                 break;
+            }
+            if h.next.compare_exchange_weak(x, x + h.chunk, Ordering::AcqRel, Ordering::Relaxed).is_err() {
+                continue;
             }
             h.holds[w.index].store(a + 1, Ordering::Release);
             let b = (a + h.chunk).min(n);
@@ -313,6 +362,7 @@ unsafe fn map(n: usize) -> *mut u8 {
 pub unsafe fn start(path: &[u8], index: usize) {
     // No heap growth, trimming or mmapped allocation inside a race: those are
     // kernel state, which a memcpy does not put back.
+    drop_rseq();
     mallopt(-1, i32::MAX);
     mallopt(-3, 32 << 20);
     let ps: [*mut c_void; 16] = std::array::from_fn(|_| malloc(2 << 20));

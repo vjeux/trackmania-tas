@@ -9,7 +9,8 @@ pub const MAGIC: u64 = 0x3130_5350_464b_4e49;
 pub const PAGE: usize = 4096;
 /// Pages one state may differ from the base in. Measured: ~110 after 15 s.
 pub const SLOT_PAGES: usize = 384;
-pub const SLOT_STACK: usize = 64 << 10;
+/// From the hook to the top of the stack, environment included. Measured: 84 KB.
+pub const SLOT_STACK: usize = 128 << 10;
 pub const SLOT_BYTES: usize = PAGE + SLOT_STACK + SLOT_PAGES * PAGE;
 /// "No slot": as a parent, the base state itself; as an output, do not save.
 pub const NONE: u32 = u32::MAX;
@@ -22,8 +23,6 @@ pub struct Header {
     pub body: u64,
     pub vis: u64,
     pub cps: u64,
-    /// u32: the finish in simulation ms, u32::MAX until there is one.
-    pub finish: u64,
     /// The decoded input array, 32 bytes a record.
     pub input: u64,
     pub jobs: u64,
@@ -34,7 +33,9 @@ pub struct Header {
     pub chunk: u64,
     /// A job stops early below this height.
     pub floor: f32,
-    pub pad: u32,
+    /// Gates of the whole race, finish included: a job stops once the engine
+    /// has credited this many. 0 = never.
+    pub total: u32,
     pub njobs: AtomicU64,
     pub next: AtomicU64,
     pub done: AtomicU64,
@@ -63,6 +64,8 @@ pub struct Job {
 pub const OK: u32 = 1 << 16;
 pub const FELL: u32 = 1 << 17;
 pub const TOO_BIG: u32 = 1 << 18;
+/// The worker died on this job.
+pub const DEAD: u32 = 1 << 19;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -72,7 +75,8 @@ pub struct Res {
     pub v: [f32; 3],
     pub w: [f32; 3],
     pub cps: u32,
-    /// Simulation ms, u32::MAX = not finished.
+    /// The tick of this job on which the last gate was credited, u32::MAX = not
+    /// finished. The millisecond is the plain server's to say.
     pub finish: u32,
     pub ticks: u32,
     /// bits 0-3 wheels down, 4 ground contact, 8-9 reactor level, 10-11

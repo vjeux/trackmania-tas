@@ -4,6 +4,7 @@
 //!   tmbeam search --map M --template T --goal G --out DIR ...   (see search.rs)
 
 mod engine;
+mod fast;
 mod goal;
 mod pages;
 mod search;
@@ -66,6 +67,24 @@ pub fn open(a: &Args) -> (Engine, tmsearch::tape::Patcher) {
     (e, p)
 }
 
+/// One root with in-process savestate workers.
+pub fn pool(a: &Args, slots: usize) -> forkoracle::inproc::Pool {
+    let p = tmsearch::tape::Patcher::build(a.need("--template")).unwrap_or_else(die);
+    let work = PathBuf::from(format!("/dev/shm/tmpool-{}", std::process::id()));
+    std::fs::create_dir_all(&work).unwrap_or_else(die);
+    let server = a.get("--server").map(String::from).or(std::env::var("TM_SERVER").ok()).unwrap_or_else(|| die("--server or TM_SERVER"));
+    let shim = a.get("--shim").map(String::from).or(std::env::var("FK_SHIM").ok()).unwrap_or_else(|| die("--shim or FK_SHIM"));
+    let key = work.join("key.bin");
+    forkoracle::forksrv::write_key(&key, &p.template.steer_u8());
+    std::env::remove_var("FKSHIM_THP");
+    let srv = forkoracle::forksrv::ForkServer::start(
+        &work.join("root"), Path::new(&server), Path::new(a.need("--map")), Path::new(a.need("--template")), &key, Path::new(&shim),
+        forkoracle::clock::ckpt_for_tick(0, p.start_offset_ms),
+    )
+    .unwrap_or_else(die);
+    forkoracle::inproc::Pool::start(srv, p.start_offset_ms, a.num("--threads", 40), slots, &work.join("shared")).unwrap_or_else(die)
+}
+
 fn smoke(a: &Args) {
     let (e, _) = open(a);
     let secs: u64 = a.num("--seconds", 8);
@@ -113,6 +132,7 @@ fn main() {
         Some("smoke") => smoke(&a),
         Some("search") => search::run(&a),
         Some("pages") => pages::run(&a),
+        Some("fast") => fast::run(&a),
         _ => die("usage: tmbeam smoke|search ..."),
     }
 }
