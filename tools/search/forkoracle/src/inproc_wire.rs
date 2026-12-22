@@ -7,11 +7,14 @@ use std::sync::atomic::{AtomicU32, AtomicU64};
 
 pub const MAGIC: u64 = 0x3130_5350_464b_4e49;
 pub const PAGE: usize = 4096;
-/// Pages one state may differ from the base in. Measured: ~110 after 15 s.
-pub const SLOT_PAGES: usize = 384;
 /// From the hook to the top of the stack, environment included. Measured: 84 KB.
 pub const SLOT_STACK: usize = 128 << 10;
-pub const SLOT_BYTES: usize = PAGE + SLOT_STACK + SLOT_PAGES * PAGE;
+/// A state is the 64-byte lines in which it differs from the base: a head
+/// (count, rsp), then address and content of each.
+pub const LINE: usize = 64;
+pub const LINE_REC: usize = 8 + LINE;
+pub const SLOT_LINES: usize = 7000;
+pub const SLOT_BYTES: usize = (16 + SLOT_LINES * LINE_REC + PAGE - 1) & !(PAGE - 1);
 /// "No slot": as a parent, the base state itself; as an output, do not save.
 pub const NONE: u32 = u32::MAX;
 pub const MAX_WORKERS: usize = 256;

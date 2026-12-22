@@ -20,7 +20,7 @@ pub fn spec(s: &str) -> Vec<u32> {
     v
 }
 
-fn deg(q: &[f32; 4]) -> [f32; 3] {
+pub fn deg(q: &[f32; 4]) -> [f32; 3] {
     let (u, f) = (axis(q, 1), axis(q, 2));
     let left = [1.0 - 2.0 * (q[2] * q[2] + q[3] * q[3]), 2.0 * (q[1] * q[2] + q[0] * q[3])];
     [f[0].atan2(f[2]).to_degrees(), f[1].asin().to_degrees(), left[1].atan2(u[1]).to_degrees()]

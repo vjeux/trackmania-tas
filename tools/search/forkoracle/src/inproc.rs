@@ -175,6 +175,11 @@ impl Pool {
         unsafe { std::slice::from_raw_parts(self.at::<Res>(self.h().results), jobs.len()).to_vec() }
     }
 
+    /// 64-byte lines a saved state differs from the base in.
+    pub fn lines(&self, slot: usize) -> u64 {
+        unsafe { *self.at::<u64>(self.h().slots + (slot * SLOT_BYTES) as u64) }
+    }
+
     /// Workers that died so far; the mother replaces them (`forkshim::inproc`).
     pub fn deaths(&self) -> usize {
         self.h().deaths.load(SeqCst) as usize

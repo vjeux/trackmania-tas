@@ -3,11 +3,13 @@
 //!   tmbeam smoke  --map M --template T --server DIR --shim SO [--roots N --threads N --seconds S]
 //!   tmbeam search --map M --template T --goal G --out DIR ...   (see search.rs)
 
+mod bench;
 mod drive;
 mod engine;
 mod fast;
 mod gates;
 mod goal;
+mod ground;
 mod lab;
 mod pages;
 mod phys;
@@ -144,6 +146,8 @@ fn main() {
         Some("pages") => pages::run(&a),
         Some("fast") => fast::run(&a),
         Some("lab") => lab::run(&a),
+        Some("bench") => bench::run(&a),
+        Some("ground") => ground::run(&a),
         Some("timer") => timer::run(&a),
         Some("probe") => probe::run(&a),
         Some("gates") => gates::run(&a),

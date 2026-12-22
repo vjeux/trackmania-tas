@@ -90,6 +90,38 @@ pub fn run(a: &Args) {
         println!("{line}");
     }
     println!("* = wheels touching at the end");
+    // Each input held from the first pose of the sweep: how the car turns.
+    let spin: usize = a.num("--spin", 0);
+    if spin > 0 {
+        let k2 = k + menu.len() * n;
+        let mut jobs = Vec::new();
+        let mut names = Vec::new();
+        for (t, (idx, _)) in rows.iter().enumerate() {
+            for (name, g) in menu {
+                for s in [-127i8, 0, 127] {
+                    let at0 = k2 + names.len() % 12 * spin;
+                    p.acts()[at0..at0 + spin].fill(g | s as u8 as u32);
+                    let label: Vec<String> = sw.iter().zip(idx).map(|(s, &i)| format!("{} {:5.1}", s.0, s.1[i])).collect();
+                    jobs.push(Job { parent: 1, out: NONE, from: (from + at) as u32, n: spin as u32, acts: at0 as u32, trace: (names.len() * spin) as u32, pose: 1 + t as u32 });
+                    names.push(format!("{} {name:5} {s:4}", label.join(" ")));
+                }
+            }
+        }
+        let res = p.run(&jobs);
+        let step = a.num("--step", 10usize);
+        println!("yaw / pitch (nose up +) / roll, degrees, relative yaw to the start heading; speed km/h; every {step} ticks");
+        for (i, name) in names.iter().enumerate() {
+            let mut line = format!("{name} |");
+            for q in (step..=res[i].ticks as usize).step_by(step) {
+                let s = p.trace()[i * spin + q - 1];
+                let d = crate::drive::deg(&s.q);
+                let y = (d[0] - yaw + 540.0).rem_euclid(360.0) - 180.0;
+                line += &format!(" {y:4.0}/{:3.0}/{:4.0} {:3.0}{}", d[1], d[2], crate::search::speed(&s) * 3.6, if s.flags & 15 != 0 { "*" } else { " " });
+            }
+            println!("{line}");
+        }
+        return;
+    }
     let follow: usize = a.num("--follow", 0);
     if follow == 0 {
         return;

@@ -15,6 +15,27 @@ pub fn run(a: &Args) {
     let every: usize = a.num("--every", 25);
     println!("{} ticks, gates {}, finish tick {}", r.ticks, r.cps, r.finish as i32);
     println!("   t      x      y      z   km/h    vx    vy    vz | up             | forward        | wheels reactor gates | input");
+    if a.get("--air").is_some() {
+        // Where the engine listens to the steering while the wheels are off.
+        let mut run: Option<(usize, String)> = None;
+        for t in 0..=r.ticks as usize {
+            let now = if t == r.ticks as usize { String::new() } else {
+                let s = p.trace()[t];
+                let steer = tape[t] as u8 as i8;
+                format!("{} r{}{} g{} gm{} ix{} air {}", if s.flags & 15 == 0 { "wheels off" } else { "wheels on " }, s.flags >> 8 & 3, s.flags >> 10 & 3, s.flags >> 4 & 1, s.flags >> 5 & 1, s.flags >> 6 & 1,
+                    if s.air.iter().any(|x| *x != 0.0) { "LISTENS" } else if steer == 0 && tape[t] >> 8 & 3 == 0 { "no input" } else { "deaf" })
+            };
+            match &run {
+                Some((_, w)) if *w == now => {}
+                Some((b, w)) => {
+                    println!("{:5.2}..{:5.2}  {w}", (*b + 1) as f32 / 100.0, t as f32 / 100.0);
+                    run = Some((t, now));
+                }
+                None => run = Some((t, now)),
+            }
+        }
+        return;
+    }
     let mut last = 0;
     for t in 0..r.ticks as usize {
         let s = p.trace()[t];

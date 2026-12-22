@@ -15,6 +15,7 @@ use crate::goal::Goal;
 use crate::{die, Args, Rng};
 use forkoracle::inproc::*;
 use std::collections::{HashMap, HashSet};
+use std::hash::{BuildHasherDefault, Hasher};
 use std::path::{Path, PathBuf};
 
 pub struct Macros {
@@ -50,9 +51,10 @@ impl Macros {
         if self.list.len() > self.consts && rng.unit() < 0.35 {
             return self.consts + rng.below(self.list.len() - self.consts);
         }
-        let grounded = r.flags & 15 != 0 && (r.flags >> 8) & 3 == 0;
+        // Gas is most of every fast drive, more so with the wheels down.
+        let gas = if r.flags & 15 != 0 { 0.74 } else { 0.55 };
         let x = rng.unit();
-        let pedal = if !grounded { rng.below(4) } else if x < 0.76 { 0 } else if x < 0.88 { 1 } else if x < 0.94 { 2 } else { 3 };
+        let pedal = if x < gas { 0 } else { 1 + rng.below(3) };
         pedal * 5 + [0, 0, 0, 1, 2, 2, 2, 3, 4, 4, 4][rng.below(11)]
     }
 }
@@ -69,7 +71,23 @@ pub fn speed(r: &Res) -> f32 {
     (r.v[0] * r.v[0] + r.v[1] * r.v[1] + r.v[2] * r.v[2]).sqrt()
 }
 
-type Cell = (u8, i16, i16, i16, u16, u8, u16, u8);
+type Cell = u64;
+
+/// Cells are mixed already; hashing them again is most of the selection time.
+#[derive(Default)]
+pub struct Ready(u64);
+impl Hasher for Ready {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, _: &[u8]) {
+        unreachable!()
+    }
+    fn write_u64(&mut self, x: u64) {
+        self.0 = x
+    }
+}
+type Map<V> = HashMap<u64, V, BuildHasherDefault<Ready>>;
 
 fn cell_of(stage: usize, r: &Res, size: f32, fine: u32) -> Cell {
     // `fine` halves every bin: the coarse cells keep different ideas apart, the
@@ -92,7 +110,12 @@ fn cell_of(stage: usize, r: &Res, size: f32, fine: u32) -> Cell {
     let along = if sp < 4.0 { 1.0 } else { dot(&fw) / sp };
     let slip = if along > 0.96 { 3 } else if along > 0.75 { 2 } else { (along > 0.0) as u16 };
     let tilt = if u[1] > 0.9 { 3 } else if u[1] > 0.5 { 2 } else { (u[1] > -0.5) as u16 };
-    (stage as u8, f(r.p[0], size), f(r.p[1], size * 0.5), f(r.p[2], size), hv, (sp * z / 6.0) as u8, closing as u16 * 16 + slip * 4 + tilt, ((r.flags >> 8) & 15) as u8 * 2 + (r.flags & 15 == 0) as u8)
+    let mut h = 0x9E37_79B9_7F4A_7C15u64;
+    for x in [stage as u64, f(r.p[0], size) as u16 as u64, f(r.p[1], size * 0.5) as u16 as u64, f(r.p[2], size) as u16 as u64, hv as u64, (sp * z / 6.0) as u64, closing as u64 * 16 + (slip * 4 + tilt) as u64, ((r.flags >> 8) & 15) as u64 * 2 + (r.flags & 15 == 0) as u64] {
+        h = (h ^ x).wrapping_mul(0xff51_afd7_ed55_8ccd);
+        h ^= h >> 32;
+    }
+    h
 }
 
 fn bits(r: &Res) -> u64 {
@@ -130,9 +153,15 @@ pub struct Cfg {
     /// Steps a cell stays open after it is first reached, beyond the time the
     /// car needs to cross it.
     pub grace: usize,
+    pub closed: bool,
+    /// (push m/s2, top speed m/s) of each arrival-time score; the last score is
+    /// always the distance less a bonus for speed.
+    pub etas: Vec<(f32, f32)>,
+    /// Start from this state of a run instead of the start line.
+    pub prefix: Vec<u32>,
 }
 
-const SCORES: usize = 4;
+const MAX_SCORES: usize = 6;
 
 pub fn beam(p: &mut Pool, g: &Goal, c: &Cfg) -> Vec<Finish> {
     let m = Macros::new(c.ticks, c.extra, c.seed);
@@ -151,20 +180,41 @@ pub fn beam(p: &mut Pool, g: &Goal, c: &Cfg) -> Vec<Finish> {
             ms.push(tree[n as usize].1 as usize);
             n = tree[n as usize].0;
         }
-        ms.iter().rev().flat_map(|&i| m.list[i].clone()).collect()
+        c.prefix.iter().copied().chain(ms.iter().rev().flat_map(|&i| m.list[i].clone())).collect()
     };
+    let scores = c.etas.len() + 1;
+    assert!(scores <= MAX_SCORES);
     let mut pop: Vec<Live> = vec![Live { slot: NONE, node: NONE, stage: 0, r: Res::default(), hold: 2 }];
+    let t0 = c.prefix.len();
+    if t0 > 0 {
+        let at = m.list.len() * k;
+        p.acts()[at..at + t0].copy_from_slice(&c.prefix);
+        let last = 2 * c.width as u32;
+        let r = p.run(&[Job { parent: NONE, out: last, from: p.from as u32, n: t0 as u32, acts: at as u32, trace: at as u32, pose: NONE }])[0];
+        if r.flags & OK == 0 || r.finish != u32::MAX {
+            die::<()>("the run to start from is over before that tick");
+        }
+        // The stage is a history, not a place: walk the run through it.
+        let way: Vec<Res> = p.trace()[at..at + t0].to_vec();
+        let mut stage = 0;
+        for w in way.windows(2) {
+            stage = g.advance2(stage, w[1].cps, &w[0].p, &w[1].p);
+        }
+        pop = vec![Live { slot: last, node: NONE, stage, r, hold: 2 }];
+    }
+    let mut splits: Vec<(usize, f32)> = Vec::new();
     let mut fin: Vec<Finish> = Vec::new();
     // EVERY SITUATION ANY SURVIVOR WAS EVER IN, and when. The population moves
     // in step, so a car that comes to a closed cell is the same car, later: with
     // this the beam is a shortest-time search over cells and not a race between
     // copies of one idea at different delays.
-    let mut closed: HashMap<Cell, usize> = HashMap::new();
+    let mut closed: Map<usize> = Map::default();
     let (mut runs, mut checked, mut differ, mut lost) = (0usize, 0usize, 0usize, 0usize);
-    let t0 = std::time::Instant::now();
-    let steps = (c.limit * 100.0 / k as f32) as usize;
+    let clock = std::time::Instant::now();
+    let a_line = 50;
+    let steps = ((c.limit * 100.0 - t0 as f32) / k as f32) as usize;
     for step in 0..steps {
-        let now = step * k;
+        let now = t0 + step * k;
         let from = (p.from + now) as u32;
         let branch = (c.width * c.branch / pop.len().max(1)).clamp(c.branch, 200).min(m.list.len());
         let mut jobs: Vec<Job> = Vec::with_capacity(pop.len() * branch);
@@ -183,7 +233,7 @@ pub fn beam(p: &mut Pool, g: &Goal, c: &Cfg) -> Vec<Finish> {
         runs += jobs.len();
         // Score in parallel: place, and where the present motion leads.
         let n = res.len();
-        let mut info: Vec<Option<(usize, Cell, [f32; SCORES])>> = vec![None; n];
+        let mut info: Vec<Option<(usize, Cell, [f32; MAX_SCORES])>> = vec![None; n];
         let nt = 40;
         let ch = n.div_ceil(nt);
         std::thread::scope(|s| {
@@ -197,16 +247,18 @@ pub fn beam(p: &mut Pool, g: &Goal, c: &Cfg) -> Vec<Finish> {
                             continue;
                         }
                         let par = &pop[who[i].0 as usize];
-                        let stage = g.advance(par.stage, r.cps, &r.p);
+                        let stage = g.advance2(par.stage, r.cps, if par.slot == NONE { &r.p } else { &par.r.p }, &r.p);
                         let cell = cell_of(stage, r, c.cell, 0);
                         let cross = (c.cell / (speed(r).max(1.0) * k as f32 * 0.01)).ceil().min(12.0) as usize;
-                        if closed.get(&cell).is_some_and(|&first| step > first + c.grace + cross) {
+                        if c.closed && closed.get(&cell).is_some_and(|&first| step > first + c.grace + cross) {
                             continue;
                         }
-                        let dt = k as f32 * 0.01;
-                        let a: [f32; 3] = std::array::from_fn(|j| ((r.v[j] - par.r.v[j]) / dt).clamp(-100.0, 100.0));
-                        let d = g.distance(stage, &r.p);
-                        *o = Some((stage, cell, [d, g.ahead(stage, &r.p, &r.v, &a, 0.5), g.ahead(stage, &r.p, &r.v, &a, 1.2), d - 1.6 * speed(r)]));
+                        let mut s = [0.0; MAX_SCORES];
+                        for (q, &(a, vm)) in c.etas.iter().enumerate() {
+                            s[q] = g.eta(stage, &r.p, &r.v, a, vm);
+                        }
+                        s[scores - 1] = g.distance(stage, &r.p) - 1.6 * speed(r);
+                        *o = Some((stage, cell, s));
                     }
                 });
             }
@@ -222,13 +274,14 @@ pub fn beam(p: &mut Pool, g: &Goal, c: &Cfg) -> Vec<Finish> {
         if !fin.is_empty() {
             break; // every later step is a later finish
         }
-        let mut order: Vec<Vec<u32>> = (0..SCORES).map(|_| Vec::new()).collect();
+        let mut order: Vec<Vec<u32>> = (0..scores).map(|_| Vec::new()).collect();
         std::thread::scope(|s| {
             for (q, o) in order.iter_mut().enumerate() {
                 let info = &info;
                 s.spawn(move || {
-                    let mut v: Vec<u32> = (0..n as u32).filter(|&i| info[i as usize].is_some()).collect();
-                    v.sort_unstable_by(|&a, &b| info[a as usize].unwrap().2[q].total_cmp(&info[b as usize].unwrap().2[q]));
+                    let mut v: Vec<(f32, u32)> = info.iter().enumerate().filter_map(|(i, x)| x.map(|x| (x.2[q], i as u32))).collect();
+                    v.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+                    let v: Vec<u32> = v.into_iter().map(|x| x.1).collect();
                     *o = v;
                 });
             }
@@ -244,15 +297,15 @@ pub fn beam(p: &mut Pool, g: &Goal, c: &Cfg) -> Vec<Finish> {
         let mut ncells = 0;
         for fine in 0..5 {
             let cell = |i: usize| cell_of(info[i].unwrap().0, &res[i], c.cell, fine);
-            let mut taken: HashMap<Cell, usize> = HashMap::new();
+            let mut taken: Map<usize> = Map::with_capacity_and_hasher(2 * c.width, Default::default());
             for &i in &pick {
                 *taken.entry(cell(i as usize)).or_default() += 1;
             }
             let mut used = out.clone();
-            let mut at = [0usize; SCORES];
+            let mut at = [0usize; MAX_SCORES];
             loop {
                 let before = pick.len();
-                for q in 0..SCORES {
+                for q in 0..scores {
                     while at[q] < order[q].len() && pick.len() < c.width {
                         let i = order[q][at[q]] as usize;
                         at[q] += 1;
@@ -303,23 +356,30 @@ pub fn beam(p: &mut Pool, g: &Goal, c: &Cfg) -> Vec<Finish> {
             tree.push((pop[pi as usize].node, a));
             next.push(Live { slot: bank + s as u32, node: tree.len() as u32 - 1, stage: info[i].unwrap().0, r: res[i], hold: m.hold[a as usize] });
         }
-        if (now + k) % 50 < k {
-            let lead: Vec<String> = (0..SCORES - 1)
+        for &i in &pick {
+            let s = info[i as usize].unwrap().0;
+            if s > 0 && splits.iter().all(|x| x.0 < s) {
+                splits.push((s, (now + k) as f32 * 0.01));
+                println!("  {} passed by {:.2} s, {:.0} km/h", g.targets[s - 1].name, (now + k) as f32 * 0.01, speed(&res[i as usize]) * 3.6);
+            }
+        }
+        if (now + k) % a_line < k {
+            let lead: Vec<String> = (0..scores)
                 .map(|q| {
                     let i = order[q][0] as usize;
                     let r = &res[i];
-                    format!("[{}] {:.0} m ({:.0} {:.0} {:.0}) {:.0} km/h r{}{}", info[i].unwrap().0, info[i].unwrap().2[0], r.p[0], r.p[1], r.p[2], speed(r) * 3.6, (r.flags >> 8) & 3, (r.flags >> 10) & 3)
+                    format!("[{}] {:.2} ({:.0} {:.0} {:.0}) {:.0} km/h r{}{}", info[i].unwrap().0, info[i].unwrap().2[q], r.p[0], r.p[1], r.p[2], speed(r) * 3.6, (r.flags >> 8) & 3, (r.flags >> 10) & 3)
                 })
                 .collect();
-            println!("  {:5.2} s {:7} tried {:6} open {:6} in {:5} cells kept  {}  [{:.0} s]", (now + k) as f32 / 100.0, jobs.len(), alive, pick.len(), ncells, lead.join(" | "), t0.elapsed().as_secs_f32());
+            println!("  {:5.2} s {:7} tried {:6} open {:6} in {:5} cells kept  {}  [{:.0} s]", (now + k) as f32 / 100.0, jobs.len(), alive, pick.len(), ncells, lead.join(" | "), clock.elapsed().as_secs_f32());
         }
         pop = next;
     }
     fin.sort_by_key(|f| f.tick);
     println!(
         "  {} finishes, best {}; {:.1} M branches in {:.0} s = {:.0}/s; {} survivors simulated twice, {} differ; {} lost, {} workers died",
-        fin.len(), fin.first().map(|f| format!("tick {}", f.tick)).unwrap_or("none".into()), runs as f64 / 1e6, t0.elapsed().as_secs_f32(),
-        runs as f64 / t0.elapsed().as_secs_f64(), checked, differ, lost, p.deaths()
+        fin.len(), fin.first().map(|f| format!("tick {}", f.tick)).unwrap_or("none".into()), runs as f64 / 1e6, clock.elapsed().as_secs_f32(),
+        runs as f64 / clock.elapsed().as_secs_f64(), checked, differ, lost, p.deaths()
     );
     fin
 }
@@ -364,8 +424,15 @@ pub fn run(a: &Args) {
         extra: a.num("--extra", 236),
         only: a.num("--only", 0),
         grace: a.num("--grace", 1),
+        closed: a.get("--closed") != Some("0"),
+        etas: a.get("--etas").unwrap_or("40:150,75:170,130:200").split(',').map(|x| {
+            let (a, v) = x.split_once(':').unwrap_or_else(|| die("--etas push:top,..."));
+            (a.parse().unwrap_or_else(|_| die("--etas")), v.parse().unwrap_or_else(|_| die("--etas")))
+        }).collect(),
+        prefix: Vec::new(),
     };
-    let mut p = crate::pool(a, 2 * c.width);
+    let mut p = crate::pool(a, 2 * c.width + 1);
+    let c = Cfg { prefix: a.get("--tape").map(|t| { let mut v = crate::phys::load(t, p.from); v.truncate(a.num("--at", 0)); v }).unwrap_or_default(), ..c };
     let f = beam(&mut p, &g, &c);
     let from = p.from;
     drop(p);

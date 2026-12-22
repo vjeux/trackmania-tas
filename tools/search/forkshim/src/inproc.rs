@@ -104,8 +104,6 @@ struct Worker {
     loc: *mut u32,
     n: usize,
     addr: [usize; MAXU],
-    mark: [u32; MAXU],
-    epoch: u32,
     base: *mut u8,
     base_stack: *mut u8,
     base_rsp: usize,
@@ -191,56 +189,92 @@ unsafe fn slot(w: &Worker, i: u32) -> *mut u8 {
     (w.hdr as *mut u8).add((*w.hdr).slots as usize + i as usize * SLOT_BYTES)
 }
 
+#[inline]
+unsafe fn same_line(a: *const u8, b: *const u8) -> bool {
+    use std::arch::x86_64::*;
+    let mut acc = _mm_setzero_si128();
+    for k in 0..4 {
+        let (x, y) = (_mm_loadu_si128(a.add(16 * k) as *const __m128i), _mm_loadu_si128(b.add(16 * k) as *const __m128i));
+        acc = _mm_or_si128(acc, _mm_xor_si128(x, y));
+    }
+    _mm_movemask_epi8(_mm_cmpeq_epi8(acc, _mm_setzero_si128())) == 0xffff
+}
+
 unsafe fn save(w: &mut Worker, i: u32) -> bool {
     let s = slot(w, i);
-    let len = w.stack_top - w.engine_rsp;
-    if len > SLOT_STACK {
+    let lo = w.engine_rsp & !(LINE - 1);
+    if w.stack_top - lo > SLOT_STACK {
         return false;
     }
-    let h = s as *mut u64;
+    let mut m = 0usize;
+    let put = |m: &mut usize, a: usize| {
+        let r = s.add(16 + *m * LINE_REC);
+        *(r as *mut u64) = a as u64;
+        std::ptr::copy_nonoverlapping(a as *const u8, r.add(8), LINE);
+        *m += 1;
+    };
     // Only what differs from the base: the open list is every page ANY state
     // of this worker ever wrote.
-    let mut m = 0;
     for k in 0..w.n {
-        let pg = w.addr[k] as *const c_void;
-        if memcmp(pg, w.base.add(k * PAGE) as *const c_void, PAGE) == 0 {
+        let (pg, b) = (w.addr[k], w.base.add(k * PAGE));
+        if memcmp(pg as *const c_void, b as *const c_void, PAGE) == 0 {
             continue;
         }
-        if m == SLOT_PAGES {
+        if m + PAGE / LINE > SLOT_LINES {
             return false;
         }
-        *h.add(8 + m) = w.addr[k] as u64;
-        std::ptr::copy_nonoverlapping(pg as *const u8, s.add(PAGE + SLOT_STACK + m * PAGE), PAGE);
-        m += 1;
+        for o in (0..PAGE).step_by(LINE) {
+            if !same_line((pg + o) as *const u8, b.add(o)) {
+                put(&mut m, pg + o);
+            }
+        }
     }
-    *h = m as u64;
-    *h.add(1) = w.engine_rsp as u64;
-    std::ptr::copy_nonoverlapping(w.engine_rsp as *const u8, s.add(PAGE), len);
+    let base_lo = w.base_rsp & !(LINE - 1);
+    for a in (lo..w.stack_top).step_by(LINE) {
+        if a < base_lo || !same_line(a as *const u8, w.base_stack.add(a - base_lo)) {
+            if m == SLOT_LINES {
+                return false;
+            }
+            put(&mut m, a);
+        }
+    }
+    *(s as *mut u64) = m as u64;
+    *(s as *mut u64).add(1) = w.engine_rsp as u64;
     true
 }
 
 unsafe fn restore(w: &mut Worker, i: u32) {
-    w.epoch += 1;
-    let e = w.epoch;
+    let base_lo = w.base_rsp & !(LINE - 1);
     if i != NONE {
+        // Open what the state touches first, so that the base of each page is
+        // known; then everything back to the base; then the lines.
         let s = slot(w, i);
-        let h = s as *const u64;
-        for k in 0..*h as usize {
-            let pg = *h.add(8 + k) as usize;
-            let u = open_page(w, pg);
-            std::ptr::copy_nonoverlapping(s.add(PAGE + SLOT_STACK + k * PAGE), pg as *mut u8, PAGE);
-            w.mark[u] = e;
+        let n = *(s as *const u64) as usize;
+        let mut last = 0;
+        for k in 0..n {
+            let a = *(s.add(16 + k * LINE_REC) as *const u64) as usize;
+            let pg = a & !(PAGE - 1);
+            if pg != last && (a < w.stack_top - SLOT_STACK || a >= w.stack_top) {
+                open_page(w, pg);
+                last = pg;
+            }
         }
-        w.engine_rsp = *h.add(1) as usize;
-        std::ptr::copy_nonoverlapping(s.add(PAGE), w.engine_rsp as *mut u8, w.stack_top - w.engine_rsp);
+        base(w, base_lo);
+        for k in 0..n {
+            let r = s.add(16 + k * LINE_REC);
+            std::ptr::copy_nonoverlapping(r.add(8), *(r as *const u64) as usize as *mut u8, LINE);
+        }
+        w.engine_rsp = *(s as *const u64).add(1) as usize;
     } else {
+        base(w, base_lo);
         w.engine_rsp = w.base_rsp;
-        std::ptr::copy_nonoverlapping(w.base_stack, w.base_rsp as *mut u8, w.stack_top - w.base_rsp);
     }
+}
+
+unsafe fn base(w: &mut Worker, base_lo: usize) {
+    std::ptr::copy_nonoverlapping(w.base_stack, base_lo as *mut u8, w.stack_top - base_lo);
     for k in 0..w.n {
-        if w.mark[k] != e {
-            std::ptr::copy_nonoverlapping(w.base.add(k * PAGE), w.addr[k] as *mut u8, PAGE);
-        }
+        std::ptr::copy_nonoverlapping(w.base.add(k * PAGE), w.addr[k] as *mut u8, PAGE);
     }
 }
 
@@ -379,11 +413,12 @@ unsafe extern "C" fn controller() -> ! {
     let w = w();
     // The engine is parked in `start`: that is the base state.
     w.base_rsp = w.engine_rsp;
-    if w.stack_top - w.base_rsp > SLOT_STACK {
+    if w.stack_top - w.base_rsp + LINE > SLOT_STACK {
         log(b"FKSHIM inproc: the engine's stack is too deep\n");
         _exit(93)
     }
-    std::ptr::copy_nonoverlapping(w.base_rsp as *const u8, w.base_stack, w.stack_top - w.base_rsp);
+    let base_lo = w.base_rsp & !(LINE - 1);
+    std::ptr::copy_nonoverlapping(base_lo as *const u8, w.base_stack, w.stack_top - base_lo);
     for r in &w.reg[..w.nreg] {
         if mprotect(r.0 as *mut c_void, r.1 - r.0, 1) != 0 {
             log(b"FKSHIM inproc: cannot protect a region\n");
