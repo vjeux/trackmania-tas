@@ -38,6 +38,9 @@ pub struct Header {
     /// The dyna body record, and the pool of poses a job may start from.
     pub bodyrec: u64,
     pub poses: u64,
+    /// The car's physics block, and the pool of images of it.
+    pub car: u64,
+    pub patches: u64,
     pub chunk: u64,
     /// A job stops early below this height.
     pub floor: f32,
@@ -70,7 +73,19 @@ pub struct Job {
     pub trace: u32,
     /// Index of a pose to put the car in before the first tick, or NONE.
     pub pose: u32,
+    /// Words of the car's block to overwrite before the first tick, or NONE.
+    pub patch: u32,
+    /// Where to leave an image of the car's block at the end, or NONE.
+    pub dump: u32,
 }
+
+impl Job {
+    pub const NEW: Job = Job { parent: NONE, out: NONE, from: 0, n: 0, acts: 0, trace: NONE, pose: NONE, patch: NONE, dump: NONE };
+}
+
+/// The car's physics block, and one bit a word: write this one.
+pub const CAR_BYTES: usize = 0x2200;
+pub const PATCH_BYTES: usize = CAR_BYTES + CAR_BYTES / 32;
 
 /// The 88-byte body record and the vehicle's own 52-byte copy of it.
 pub const POSE_BYTES: usize = 88 + 52;
@@ -96,12 +111,16 @@ pub struct Res {
     pub finish: u32,
     pub ticks: u32,
     /// bits 0-3 wheels touching now, 4 ground contact, 5 reactor ground mode, 6
-    /// reactor inputs X, 8-9 reactor level, 10-11
+    /// reactor inputs X, 7 on water, 8-9 reactor level, 10-11
     /// reactor type, 16.. status.
     pub flags: u32,
-    /// `ReactorAirControl`, and `GroundDist` (metres, capped by the engine).
+    /// `ReactorAirControl`.
     pub air: [f32; 3],
-    pub gdist: f32,
+    /// The race clock (ms) at which the reactor began to feel the surface under
+    /// it, 0 = it does not now. Its push near a surface is full for 0.7 s from
+    /// there and gone by 1.5 s; one thruster that loses the surface starts it
+    /// again (`tmbeam lab --sweep age=..`).
+    pub felt: u32,
 }
 
 /// One tick of input: steer i8, gas bit 8, brake bit 9.

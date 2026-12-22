@@ -21,7 +21,7 @@ pub fn run(a: &Args) {
     if at > 0 {
         let tape = crate::phys::load(a.need("--tape"), from);
         p.acts()[..at].copy_from_slice(&tape[..at]);
-        before = p.run(&[Job { parent: NONE, out: 1, from: from as u32, n: at as u32, acts: 0, trace: NONE, pose: NONE }])[0];
+        before = p.run(&[Job { parent: NONE, out: 1, from: from as u32, n: at as u32, acts: 0, trace: NONE, ..Job::NEW }])[0];
         parent = 1;
     }
     let show = |r: &Res| format!("gates {} reactor {}{}", r.cps, r.flags >> 8 & 3, r.flags >> 10 & 3);
@@ -54,7 +54,7 @@ pub fn run(a: &Args) {
                 .enumerate()
                 .map(|(i, &pos)| {
                     p.set_pose(i, &BodyState { pos, quat_wxyz: q, vel: [0.0; 3], ang_vel: [0.0; 3] });
-                    Job { parent, out: NONE, from: (from + at) as u32, n: 2, acts: at as u32, trace: NONE, pose: i as u32 }
+                    Job { parent, out: NONE, from: (from + at) as u32, n: 2, acts: at as u32, trace: NONE, pose: i as u32, ..Job::NEW }
                 })
                 .collect();
             for (r, &pos) in p.run(&jobs).iter().zip(chunk) {

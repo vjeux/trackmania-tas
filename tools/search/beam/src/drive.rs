@@ -30,10 +30,12 @@ pub fn line(t: usize, s: &Res, prev: &Res, dt: f32, inp: u32) {
     let a: [f32; 3] = std::array::from_fn(|i| (s.v[i] - prev.v[i]) / dt + if i == 1 { 25.0 } else { 0.0 });
     let dot = |x: &[f32; 3]| a[0] * x[0] + a[1] * x[1] + a[2] * x[2];
     let d = deg(&s.q);
+    // since the reactor began to feel a surface; the race starts at 2200 ms
+    let age = if s.felt == 0 { -1.0 } else { (2200 + 10 * t as i64 - s.felt as i64) as f32 * 0.001 };
     println!(
-        "{:5.2} pos {:6.1} {:5.1} {:6.1}  {:4.0} km/h v {:5.0}{:5.0}{:5.0} | yaw {:4.0} pitch {:4.0} roll {:4.0} | push up {:5.0} fwd {:5.0} | {:04b} g{} gm{} ix{} r{}{} dist {:4.1} air {:.1} {:.1} {:.1} cp{} | {}{}{:4}",
+        "{:5.2} pos {:6.1} {:5.1} {:6.1}  {:4.0} km/h v {:5.0}{:5.0}{:5.0} | yaw {:4.0} pitch {:4.0} roll {:4.0} | push up {:5.0} fwd {:5.0} | {:04b} g{} gm{} ix{} r{}{} age {:5.2} air {:.1} {:.1} {:.1} cp{} | {}{}{:4}",
         t as f32 / 100.0, s.p[0], s.p[1], s.p[2], speed(s) * 3.6, s.v[0], s.v[1], s.v[2], d[0], d[1], d[2], dot(&axis(&s.q, 1)), dot(&axis(&s.q, 2)),
-        s.flags & 15, s.flags >> 4 & 1, s.flags >> 5 & 1, s.flags >> 6 & 1, s.flags >> 8 & 3, s.flags >> 10 & 3, s.gdist, s.air[0], s.air[1], s.air[2], s.cps,
+        s.flags & 15, s.flags >> 4 & 1, s.flags >> 5 & 1, s.flags >> 6 & 1, s.flags >> 8 & 3, s.flags >> 10 & 3, age, s.air[0], s.air[1], s.air[2], s.cps,
         if inp >> 8 & 1 != 0 { "G" } else { "." }, if inp >> 9 & 1 != 0 { "B" } else { "." }, inp as u8 as i8
     );
 }
@@ -50,7 +52,7 @@ pub fn run(a: &Args) {
     let every: usize = a.num("--every", 25);
     let n = tape.len();
     p.acts()[..n].copy_from_slice(&tape);
-    let r = p.run(&[Job { parent: NONE, out: 1, from: from as u32, n: n as u32, acts: 0, trace: 0, pose: NONE }])[0];
+    let r = p.run(&[Job { parent: NONE, out: 1, from: from as u32, n: n as u32, acts: 0, trace: 0, ..Job::NEW }])[0];
     let tr: Vec<Res> = p.trace()[..r.ticks as usize].to_vec();
     let mut prev = 0usize;
     for t in 0..tr.len() {
@@ -69,7 +71,7 @@ pub fn run(a: &Args) {
     for (g, b) in [(true, false), (true, true), (false, false), (false, true)] {
         for s in [-127i8, 0, 127] {
             p.acts()[k..k + fan].fill(pack(s, g, b));
-            jobs.push(Job { parent: 1, out: NONE, from: (from + n) as u32, n: fan as u32, acts: k as u32, trace: (jobs.len() * fan) as u32, pose: NONE });
+            jobs.push(Job { parent: 1, out: NONE, from: (from + n) as u32, n: fan as u32, acts: k as u32, trace: (jobs.len() * fan) as u32, ..Job::NEW });
             k += fan;
         }
     }

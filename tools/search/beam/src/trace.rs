@@ -11,7 +11,7 @@ pub fn run(a: &Args) {
     let from = p.from;
     let tape = crate::phys::load(a.need("--tape"), from);
     p.acts()[..tape.len()].copy_from_slice(&tape);
-    let r = p.run(&[Job { parent: NONE, out: NONE, from: from as u32, n: tape.len() as u32, acts: 0, trace: 0, pose: NONE }])[0];
+    let r = p.run(&[Job { parent: NONE, out: NONE, from: from as u32, n: tape.len() as u32, acts: 0, trace: 0, ..Job::NEW }])[0];
     let every: usize = a.num("--every", 25);
     println!("{} ticks, gates {}, finish tick {}", r.ticks, r.cps, r.finish as i32);
     println!("   t      x      y      z   km/h    vx    vy    vz | up             | forward        | wheels reactor gates | input");

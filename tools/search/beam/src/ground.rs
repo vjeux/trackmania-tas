@@ -43,7 +43,7 @@ pub fn run(a: &Args) {
                 .enumerate()
                 .map(|(i, &pos)| {
                     p.set_pose(i, &BodyState { pos, quat_wxyz: [1.0, 0.0, 0.0, 0.0], vel: dir, ang_vel: [0.0; 3] });
-                    Job { parent: NONE, out: NONE, from: from as u32, n: n as u32, acts: 0, trace: (i * n) as u32, pose: i as u32 }
+                    Job { parent: NONE, out: NONE, from: from as u32, n: n as u32, acts: 0, trace: (i * n) as u32, pose: i as u32, ..Job::NEW }
                 })
                 .collect();
             let res = p.run(&jobs);

@@ -38,6 +38,7 @@ const MAX_JOBS: usize = 1 << 20;
 const MAX_ACTS: usize = 16 << 20;
 const MAX_TRACE: usize = 4 << 20;
 const MAX_POSES: usize = 1 << 18;
+const MAX_PATCHES: usize = 1 << 13;
 
 impl Pool {
     pub fn start(mut srv: ForkServer, start_offset_ms: i32, workers: usize, slots: usize, path: &Path) -> Result<Pool, String> {
@@ -49,7 +50,8 @@ impl Pool {
         let acts = up(results + MAX_JOBS * std::mem::size_of::<Res>());
         let trace = up(acts + MAX_ACTS * 4);
         let poses = up(trace + MAX_TRACE * std::mem::size_of::<Res>());
-        let first = up(poses + MAX_POSES * POSE_BYTES);
+        let patches = up(poses + MAX_POSES * POSE_BYTES);
+        let first = up(patches + MAX_PATCHES * PATCH_BYTES);
         let bodyrec = c.body.ok_or("the car has no body at the start")?.addr;
         let size = first + slots * SLOT_BYTES;
         let f = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(true).open(path).map_err(|e| e.to_string())?;
@@ -69,6 +71,8 @@ impl Pool {
             (h.jobs, h.results, h.acts, h.trace, h.slots) = (jobs as u64, results as u64, acts as u64, trace as u64, first as u64);
             h.bodyrec = bodyrec;
             h.poses = poses as u64;
+            h.car = c.phy;
+            h.patches = patches as u64;
             h.chunk = 12;
             h.floor = f32::NEG_INFINITY;
             h.magic = MAGIC;
@@ -111,6 +115,24 @@ impl Pool {
             b.extend_from_slice(&f.to_le_bytes());
         }
         unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), self.at::<u8>(self.h().poses).add(i * POSE_BYTES), POSE_BYTES) }
+    }
+
+    /// Image `i` of the car's block, as words; and which of them a job writes.
+    pub fn image(&self, i: usize) -> Vec<u32> {
+        assert!(i < MAX_PATCHES);
+        unsafe { std::slice::from_raw_parts(self.at::<u8>(self.h().patches).add(i * PATCH_BYTES) as *const u32, CAR_BYTES / 4).to_vec() }
+    }
+
+    pub fn set_patch(&mut self, i: usize, words: &[(usize, u32)]) {
+        assert!(i < MAX_PATCHES);
+        unsafe {
+            let p = self.at::<u8>(self.h().patches).add(i * PATCH_BYTES);
+            std::ptr::write_bytes(p.add(CAR_BYTES), 0, CAR_BYTES / 32);
+            for &(k, w) in words {
+                *(p as *mut u32).add(k) = w;
+                *p.add(CAR_BYTES + k / 8) |= 1 << (k % 8);
+            }
+        }
     }
 
     /// Jobs stop once the engine has credited this many gates.

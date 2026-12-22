@@ -32,7 +32,7 @@ pub fn run(a: &Args) {
     let tape = crate::phys::load(a.need("--tape"), from);
     let at: usize = a.num("--at", 1130);
     p.acts()[..at].copy_from_slice(&tape[..at]);
-    let s0 = p.run(&[Job { parent: NONE, out: 1, from: from as u32, n: at as u32, acts: 0, trace: NONE, pose: NONE }])[0];
+    let s0 = p.run(&[Job { parent: NONE, out: 1, from: from as u32, n: at as u32, acts: 0, trace: NONE, ..Job::NEW }])[0];
     println!("state from tick {at}: reactor r{}{}, at {:?}, {:?} m/s", s0.flags >> 8 & 3, s0.flags >> 10 & 3, s0.p, s0.v);
     let n: usize = a.num("--ticks", 6);
     let k = at;
@@ -43,7 +43,7 @@ pub fn run(a: &Args) {
     // Control: the car put exactly where it already is must drive on unchanged.
     let same = BodyState { pos: s0.p, quat_wxyz: s0.q, vel: s0.v, ang_vel: s0.w };
     p.set_pose(0, &same);
-    let j = |pose: u32, m: usize| Job { parent: 1, out: NONE, from: (from + at) as u32, n: n as u32, acts: (k + m * n) as u32, trace: NONE, pose };
+    let j = |pose: u32, m: usize| Job { parent: 1, out: NONE, from: (from + at) as u32, n: n as u32, acts: (k + m * n) as u32, trace: NONE, pose, ..Job::NEW };
     let c = p.run(&[j(NONE, 0), j(0, 0)]);
     println!("control, the pose it already has: {}", if c[0].p == c[1].p && c[0].v == c[1].v && c[0].q == c[1].q { "identical" } else { "DIFFERS" });
     let spot: Vec<f32> = a.need("--spot").split(',').map(|x| x.parse().unwrap_or_else(|_| die("--spot x,y,z"))).collect();
@@ -75,6 +75,19 @@ pub fn run(a: &Args) {
         }
         rows.push((idx, st));
     }
+    // `--sweep age=..`: seconds since the reactor first felt the ground, the
+    // clock at +0x13c8 that its push near a surface fades with.
+    if sw.iter().any(|s| s.0 == "age") {
+        let now = p.race_start() as i64 + 10 * at as i64;
+        println!("clock at tick {at}: {now}");
+        for (t, (idx, _)) in rows.iter().enumerate() {
+            let age = get(idx, "age", 0.0);
+            p.set_patch(1 + t, &[(0x13c8 / 4, if age < 0.0 { 0 } else { (now - (age * 1000.0) as i64) as u32 })]);
+        }
+        for (i, j) in jobs.iter_mut().enumerate() {
+            j.patch = 1 + (i / menu.len()) as u32;
+        }
+    }
     let res = p.run(&jobs);
     println!("{:>30} | push along the car's nose / up (gravity taken out), m/s2", "");
     for (t, (idx, st)) in rows.iter().enumerate() {
@@ -102,7 +115,7 @@ pub fn run(a: &Args) {
                     let at0 = k2 + names.len() % 12 * spin;
                     p.acts()[at0..at0 + spin].fill(g | s as u8 as u32);
                     let label: Vec<String> = sw.iter().zip(idx).map(|(s, &i)| format!("{} {:5.1}", s.0, s.1[i])).collect();
-                    jobs.push(Job { parent: 1, out: NONE, from: (from + at) as u32, n: spin as u32, acts: at0 as u32, trace: (names.len() * spin) as u32, pose: 1 + t as u32 });
+                    jobs.push(Job { parent: 1, out: NONE, from: (from + at) as u32, n: spin as u32, acts: at0 as u32, trace: (names.len() * spin) as u32, pose: 1 + t as u32, ..Job::NEW });
                     names.push(format!("{} {name:5} {s:4}", label.join(" ")));
                 }
             }
@@ -129,7 +142,7 @@ pub fn run(a: &Args) {
     // Gas alone, wheels straight: what the car does with it over time.
     let k2 = k + menu.len() * n;
     p.acts()[k2..k2 + follow].fill(1 << 8);
-    let jobs: Vec<Job> = (0..rows.len()).map(|t| Job { parent: 1, out: NONE, from: (from + at) as u32, n: follow as u32, acts: k2 as u32, trace: (t * follow) as u32, pose: 1 + t as u32 }).collect();
+    let jobs: Vec<Job> = (0..rows.len()).map(|t| Job { parent: 1, out: NONE, from: (from + at) as u32, n: follow as u32, acts: k2 as u32, trace: (t * follow) as u32, pose: 1 + t as u32, ..Job::NEW }).collect();
     let res = p.run(&jobs);
     println!("gas held, straight, for {:.2} s: speed km/h, height over the spot, nose angle (wheels down)", follow as f32 * 0.01);
     for (t, (idx, st)) in rows.iter().enumerate() {

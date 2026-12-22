@@ -10,6 +10,7 @@ mod engine;
 mod fast;
 mod gates;
 mod goal;
+mod graft;
 mod ground;
 mod lab;
 mod pages;
@@ -149,6 +150,7 @@ fn main() {
         Some("pages") => pages::run(&a),
         Some("fast") => fast::run(&a),
         Some("lab") => lab::run(&a),
+        Some("graft") => graft::run(&a),
         Some("climb") => climb::run(&a),
         Some("peek") => peek::run(&a),
         Some("polish") => polish::run(&a),

@@ -11,10 +11,10 @@ pub fn run(a: &Args) {
     let tape = crate::phys::load(a.need("--tape"), from);
     let at: usize = a.num("--at", 900);
     p.acts()[..tape.len()].copy_from_slice(&tape);
-    p.run(&[Job { parent: NONE, out: 0, from: from as u32, n: at as u32, acts: 0, trace: NONE, pose: NONE }]);
+    p.run(&[Job { parent: NONE, out: 0, from: from as u32, n: at as u32, acts: 0, trace: NONE, ..Job::NEW }]);
     // Warm every worker up on a mix of states, as a search does.
     let mix = |n: u32, out: bool, k: usize| -> Vec<Job> {
-        (0..k).map(|i| Job { parent: 0, out: if out { 1 + (i % (slots - 1)) as u32 } else { NONE }, from: (from + at) as u32, n, acts: at as u32, trace: NONE, pose: NONE }).collect()
+        (0..k).map(|i| Job { parent: 0, out: if out { 1 + (i % (slots - 1)) as u32 } else { NONE }, from: (from + at) as u32, n, acts: at as u32, trace: NONE, ..Job::NEW }).collect()
     };
     println!("state at tick {at}: {} lines of 64 bytes", p.lines(0));
     p.run(&mix(100, false, 4000));

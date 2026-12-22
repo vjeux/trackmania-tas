@@ -125,9 +125,10 @@ pub fn measure(p: &mut Pool, g: &Goal, mut tape: Vec<u32>) -> Option<Run> {
     p.set_floor(g.floor);
     p.set_total(g.total);
     p.acts()[..tape.len()].copy_from_slice(&tape);
-    let r = p.run(&[Job { parent: NONE, out: NONE, from: p.from as u32, n: tape.len() as u32, acts: 0, trace: NONE, pose: NONE }])[0];
+    let r = p.run(&[Job { parent: NONE, out: NONE, from: p.from as u32, n: tape.len() as u32, acts: 0, trace: NONE, ..Job::NEW }])[0];
     let score = judge(g, &r, 0)?;
-    tape.truncate(r.finish as usize + 25);
+    let end = *tape.last()?;
+    tape.resize(r.finish as usize + 25, end);
     Some(Run { tape, score })
 }
 
@@ -149,7 +150,7 @@ pub fn polish(p: &mut Pool, g: &Goal, pool: &mut Vec<Run>, o: &Opt, rng: &mut Rn
             // Where the lane is looked at again before the rest is driven.
             let mid = (lo + o.span + 30).min(len + 1);
             p.acts()[off..off + lo].copy_from_slice(&pool[i].tape[..lo]);
-            pre.push(Job { parent: NONE, out: (o.batch + k) as u32, from: from as u32, n: lo as u32, acts: off as u32, trace: NONE, pose: NONE });
+            pre.push(Job { parent: NONE, out: (o.batch + k) as u32, from: from as u32, n: lo as u32, acts: off as u32, trace: NONE, ..Job::NEW });
             off += lo;
             starts.push((i, lo, mid, len));
         }
@@ -164,7 +165,7 @@ pub fn polish(p: &mut Pool, g: &Goal, pool: &mut Vec<Run>, o: &Opt, rng: &mut Rn
                 mutate(&mut t, rng, lo, (lo + o.span).min(len));
             }
             p.acts()[off..off + mid - lo].copy_from_slice(&t[lo..mid]);
-            jobs.push(Job { parent: (o.batch + j % LANES) as u32, out: j as u32, from: (from + lo) as u32, n: (mid - lo) as u32, acts: off as u32, trace: NONE, pose: NONE });
+            jobs.push(Job { parent: (o.batch + j % LANES) as u32, out: j as u32, from: (from + lo) as u32, n: (mid - lo) as u32, acts: off as u32, trace: NONE, ..Job::NEW });
             off += mid - lo;
             tapes.push(t);
         }
@@ -200,7 +201,7 @@ pub fn polish(p: &mut Pool, g: &Goal, pool: &mut Vec<Run>, o: &Opt, rng: &mut Rn
                 let n = (len + 1 - mid).min(tapes[j].len() - mid).max(1);
                 p.acts()[off..off + n].copy_from_slice(&tapes[j][mid..mid + n]);
                 off += n;
-                Job { parent: j as u32, out: NONE, from: (from + mid) as u32, n: n as u32, acts: (off - n) as u32, trace: NONE, pose: NONE }
+                Job { parent: j as u32, out: NONE, from: (from + mid) as u32, n: n as u32, acts: (off - n) as u32, trace: NONE, ..Job::NEW }
             })
             .collect();
         whole += rest.len();

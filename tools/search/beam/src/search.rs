@@ -89,7 +89,10 @@ impl Hasher for Ready {
 }
 type Map<V> = HashMap<u64, V, BuildHasherDefault<Ready>>;
 
-fn cell_of(stage: usize, r: &Res, size: f32, fine: u32) -> Cell {
+fn cell_of(stage: usize, r: &Res, size: f32, fine: u32, race: i64) -> Cell {
+    // Where the reactor is in its 0.7 s of full push near a surface: a car with
+    // a fresh one and a car with a spent one are not in the same situation.
+    let burst = if r.felt == 0 || (r.flags >> 8) & 3 == 0 { 0u64 } else { match race - r.felt as i64 { ..=300 => 1, 301..=700 => 2, 701..=1100 => 3, _ => 4 } };
     // `fine` halves every bin: the coarse cells keep different ideas apart, the
     // finer ones fill the rest of the population with variants of them.
     let z = (1 << fine) as f32;
@@ -111,7 +114,7 @@ fn cell_of(stage: usize, r: &Res, size: f32, fine: u32) -> Cell {
     let slip = if along > 0.96 { 3 } else if along > 0.75 { 2 } else { (along > 0.0) as u16 };
     let tilt = if u[1] > 0.9 { 3 } else if u[1] > 0.5 { 2 } else { (u[1] > -0.5) as u16 };
     let mut h = 0x9E37_79B9_7F4A_7C15u64;
-    for x in [stage as u64, f(r.p[0], size) as u16 as u64, f(r.p[1], size * 0.5) as u16 as u64, f(r.p[2], size) as u16 as u64, hv as u64, (sp * z / 6.0) as u64, closing as u64 * 16 + (slip * 4 + tilt) as u64, ((r.flags >> 8) & 15) as u64 * 2 + (r.flags & 15 == 0) as u64] {
+    for x in [stage as u64, f(r.p[0], size) as u16 as u64, f(r.p[1], size * 0.5) as u16 as u64, f(r.p[2], size) as u16 as u64, hv as u64, (sp * z / 6.0) as u64, closing as u64 * 16 + (slip * 4 + tilt) as u64, ((r.flags >> 8) & 15) as u64 * 2 + (r.flags & 15 == 0) as u64, burst * 2 + (r.flags >> 7 & 1) as u64] {
         h = (h ^ x).wrapping_mul(0xff51_afd7_ed55_8ccd);
         h ^= h >> 32;
     }
@@ -191,7 +194,7 @@ pub fn beam(p: &mut Pool, g: &Goal, c: &Cfg) -> Vec<Finish> {
         let at = m.list.len() * k;
         p.acts()[at..at + t0].copy_from_slice(&c.prefix);
         let last = 2 * c.width as u32;
-        let r = p.run(&[Job { parent: NONE, out: last, from: p.from as u32, n: t0 as u32, acts: at as u32, trace: at as u32, pose: NONE }])[0];
+        let r = p.run(&[Job { parent: NONE, out: last, from: p.from as u32, n: t0 as u32, acts: at as u32, trace: at as u32, ..Job::NEW }])[0];
         if r.flags & OK == 0 || r.finish != u32::MAX {
             die::<()>("the run to start from is over before that tick");
         }
@@ -216,6 +219,7 @@ pub fn beam(p: &mut Pool, g: &Goal, c: &Cfg) -> Vec<Finish> {
     let steps = ((c.limit * 100.0 - t0 as f32) / k as f32) as usize;
     for step in 0..steps {
         let now = t0 + step * k;
+        let race = p.race_start() as i64 + 10 * (now + k) as i64;
         let from = (p.from + now) as u32;
         let branch = (c.width * c.branch / pop.len().max(1)).clamp(c.branch, 200).min(m.list.len());
         let mut jobs: Vec<Job> = Vec::with_capacity(pop.len() * branch);
@@ -225,7 +229,7 @@ pub fn beam(p: &mut Pool, g: &Goal, c: &Cfg) -> Vec<Finish> {
             for b in 0..branch {
                 let a = if b == 0 { l.hold } else { m.sample(&mut rng, &l.r) };
                 if tried.insert(a) {
-                    jobs.push(Job { parent: l.slot, out: NONE, from, n: k as u32, acts: (a * k) as u32, trace: NONE, pose: NONE });
+                    jobs.push(Job { parent: l.slot, out: NONE, from, n: k as u32, acts: (a * k) as u32, trace: NONE, ..Job::NEW });
                     who.push((i as u32, a as u16));
                 }
             }
@@ -249,7 +253,7 @@ pub fn beam(p: &mut Pool, g: &Goal, c: &Cfg) -> Vec<Finish> {
                         }
                         let par = &pop[who[i].0 as usize];
                         let stage = g.advance2(par.stage, r.cps, if par.slot == NONE { &r.p } else { &par.r.p }, &r.p);
-                        let cell = cell_of(stage, r, c.cell, 0);
+                        let cell = cell_of(stage, r, c.cell, 0, race);
                         let cross = (c.cell / (speed(r).max(1.0) * k as f32 * 0.01)).ceil().min(12.0) as usize;
                         if c.closed && closed.get(&cell).is_some_and(|&first| step > first + c.grace + cross) {
                             continue;
@@ -297,7 +301,7 @@ pub fn beam(p: &mut Pool, g: &Goal, c: &Cfg) -> Vec<Finish> {
         let mut out = vec![false; n]; // picked, or a copy of something picked
         let mut ncells = 0;
         for fine in 0..5 {
-            let cell = |i: usize| cell_of(info[i].unwrap().0, &res[i], c.cell, fine);
+            let cell = |i: usize| cell_of(info[i].unwrap().0, &res[i], c.cell, fine, race);
             let mut taken: Map<usize> = Map::with_capacity_and_hasher(2 * c.width, Default::default());
             for &i in &pick {
                 *taken.entry(cell(i as usize)).or_default() += 1;

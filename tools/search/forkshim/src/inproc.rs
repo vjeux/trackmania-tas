@@ -287,8 +287,9 @@ unsafe fn read_state(w: &Worker) -> Res {
     r.ticks = w.ran;
     let v = |o: usize| *((h.vis as usize + o) as *const u32);
     r.air = [f32::from_bits(v(0x180)), f32::from_bits(v(0x184)), f32::from_bits(v(0x188))];
-    r.gdist = f32::from_bits(v(0x21c));
-    let mut f = ((v(0x88) >> 20) & 1) << 4 | ((v(0x88) >> 19) & 1) << 5 | ((v(0x88) >> 18) & 1) << 6 | (v(0x174) & 3) << 8 | (v(0x178) & 3) << 10;
+    r.felt = *((h.car as usize + 0x13c8) as *const u32);
+    let wet = (*((h.car as usize + 0x139c) as *const u32) != 0) as u32;
+    let mut f = ((v(0x88) >> 20) & 1) << 4 | ((v(0x88) >> 19) & 1) << 5 | ((v(0x88) >> 18) & 1) << 6 | wet << 7 | (v(0x174) & 3) << 8 | (v(0x178) & 3) << 10;
     for k in 0..4 {
         f |= ((*((h.wheels as usize + 0xb8 * k + 0x30) as *const u32) != 0) as u32) << k;
     }
@@ -389,6 +390,16 @@ unsafe fn job(w: &mut Worker, j: usize) {
             std::ptr::copy_nonoverlapping(src.add(from), to as *mut u8, n);
         }
     }
+    let car = h.car as usize;
+    if jb.patch != NONE {
+        let src = hp.add(h.patches as usize + jb.patch as usize * PATCH_BYTES);
+        for k in 0..CAR_BYTES / 4 {
+            if *src.add(CAR_BYTES + k / 8) >> (k % 8) & 1 != 0 {
+                open_page(w, (car + 4 * k) & !(PAGE - 1));
+                *((car + 4 * k) as *mut u32) = *(src.add(4 * k) as *const u32);
+            }
+        }
+    }
     w.left = jb.n;
     w.ran = 0;
     w.fell = false;
@@ -405,6 +416,9 @@ unsafe fn job(w: &mut Worker, j: usize) {
         r.flags |= ENDED;
     } else if jb.out != NONE && !save(w, jb.out) {
         r.flags = (r.flags & !OK) | TOO_BIG;
+    }
+    if jb.dump != NONE {
+        std::ptr::copy_nonoverlapping(car as *const u8, hp.add(h.patches as usize + jb.dump as usize * PATCH_BYTES), CAR_BYTES);
     }
     *(hp.add(h.results as usize) as *mut Res).add(j) = r;
 }
