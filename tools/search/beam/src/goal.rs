@@ -6,7 +6,6 @@
 //! one. It is optimistic on purpose: it never says a wall is the way round, and
 //! never says it is not. No recorded line is read anywhere.
 
-use crate::engine::State;
 
 #[derive(Clone, Debug)]
 pub struct Target {
@@ -59,16 +58,19 @@ impl Goal {
         }
         Ok(g)
     }
+}
 
-    pub fn advance(&self, mut stage: usize, st: &State) -> usize {
+fn gap(p: &[f32; 3], t: &Target) -> f32 {
+    (0..3).map(|i| (p[i].clamp(t.lo[i], t.hi[i]) - p[i]).powi(2)).sum::<f32>().sqrt()
+}
+
+impl Goal {
+    pub fn advance(&self, mut stage: usize, cps: u32, p: &[f32; 3]) -> usize {
         while let Some(t) = self.targets.get(stage) {
             let done = match t.gate {
-                Some(n) => st.cps >= n,
+                Some(n) => cps >= n,
                 // A later gate credited means the via no longer matters.
-                None => {
-                    (0..3).all(|i| st.p[i] >= t.lo[i] && st.p[i] <= t.hi[i])
-                        || self.targets[stage..].iter().find_map(|x| x.gate).is_some_and(|n| st.cps >= n)
-                }
+                None => gap(p, t) == 0.0 || self.targets[stage..].iter().find_map(|x| x.gate).is_some_and(|n| cps >= n),
             };
             if !done {
                 break;
@@ -78,20 +80,27 @@ impl Goal {
         stage
     }
 
-    /// (distance to go, speed toward the next target).
-    pub fn measure(&self, stage: usize, st: &State) -> (f32, f32) {
-        let mut at = st.p;
-        let (mut d, mut toward) = (0.0, 0.0);
-        for (k, t) in self.targets[stage.min(self.targets.len())..].iter().enumerate() {
-            let q: [f32; 3] = std::array::from_fn(|i| at[i].clamp(t.lo[i], t.hi[i]));
-            let e: [f32; 3] = std::array::from_fn(|i| q[i] - at[i]);
-            let n = (e[0] * e[0] + e[1] * e[1] + e[2] * e[2]).sqrt();
-            if k == 0 && n > 1e-3 {
-                toward = (0..3).map(|i| e[i] * st.v[i]).sum::<f32>() / n;
-            }
-            d += n;
-            at = q;
+    pub fn distance(&self, stage: usize, p: &[f32; 3]) -> f32 {
+        let (mut at, mut d) = (*p, 0.0);
+        for t in &self.targets[stage.min(self.targets.len())..] {
+            d += gap(&at, t);
+            at = std::array::from_fn(|i| at[i].clamp(t.lo[i], t.hi[i]));
         }
-        (d, toward)
+        d
+    }
+
+    /// The distance left after `tau` seconds of the present acceleration. A
+    /// gate counts as taken when the path comes within 3 m of its opening.
+    pub fn ahead(&self, mut stage: usize, p: &[f32; 3], v: &[f32; 3], a: &[f32; 3], tau: f32) -> f32 {
+        let n = (tau / 0.05).round() as usize;
+        let mut q = *p;
+        for i in 1..=n {
+            let t = i as f32 * 0.05;
+            q = std::array::from_fn(|j| p[j] + v[j] * t + 0.5 * a[j] * t * t);
+            while self.targets.get(stage).is_some_and(|x| gap(&q, x) < 3.0) {
+                stage += 1;
+            }
+        }
+        self.distance(stage, &q)
     }
 }

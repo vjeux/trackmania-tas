@@ -70,6 +70,7 @@ pub struct Root {
     pub from: usize,
     phy: u64,
     cps: u64,
+    car: car::Car,
 }
 
 pub struct Engine {
@@ -128,7 +129,7 @@ impl Engine {
                         let gas: Vec<u8> = reference.gas.iter().map(|&v| v as u8).collect();
                         forkoracle::layout::verify_tape(srv.pid(), srv.base, &reference.steer_u8(), &gas, &reference.brake_u8())?;
                         let c = car::locate(&srv)?;
-                        Ok(Root { srv: Mutex::new(srv), from, phy: c.phy, cps: c.participant + car::CP_COUNT_IN_PARTICIPANT })
+                        Ok(Root { srv: Mutex::new(srv), from, phy: c.phy, cps: c.participant + car::CP_COUNT_IN_PARTICIPANT, car: c })
                     })
                 })
                 .collect();
@@ -152,6 +153,14 @@ impl Engine {
 
     pub fn from(&self) -> usize {
         self.roots[0].from
+    }
+
+    pub fn participant(&self, i: usize) -> u64 {
+        self.roots[i].cps - car::CP_COUNT_IN_PARTICIPANT
+    }
+
+    pub fn car(&self, i: usize) -> &car::Car {
+        &self.roots[i].car
     }
 
     pub fn root_pid(&self, i: usize) -> i32 {

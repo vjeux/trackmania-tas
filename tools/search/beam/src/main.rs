@@ -3,11 +3,15 @@
 //!   tmbeam smoke  --map M --template T --server DIR --shim SO [--roots N --threads N --seconds S]
 //!   tmbeam search --map M --template T --goal G --out DIR ...   (see search.rs)
 
+mod drive;
 mod engine;
 mod fast;
+mod gates;
 mod goal;
 mod pages;
+mod phys;
 mod search;
+mod trace;
 
 use engine::{Act, Engine, Out};
 use std::path::{Path, PathBuf};
@@ -133,6 +137,11 @@ fn main() {
         Some("search") => search::run(&a),
         Some("pages") => pages::run(&a),
         Some("fast") => fast::run(&a),
+        Some("gates") => gates::run(&a),
+        Some("drive") => drive::run(&a),
+        Some("trace") => trace::run(&a),
+        Some("rewrite") => search::rewrite(&a),
+        Some("phys") => phys::run(&a),
         _ => die("usage: tmbeam smoke|search ..."),
     }
 }

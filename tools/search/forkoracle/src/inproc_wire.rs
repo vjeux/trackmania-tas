@@ -22,6 +22,8 @@ pub struct Header {
     /// 13 f32: quaternion wxyz, position, velocity, angular velocity.
     pub body: u64,
     pub vis: u64,
+    /// The four wheel blocks, 0xb8 apart; the live contact flag is at +0x30.
+    pub wheels: u64,
     pub cps: u64,
     /// The decoded input array, 32 bytes a record.
     pub input: u64,
@@ -45,6 +47,7 @@ pub struct Header {
     pub finished: AtomicU32,
     /// Per worker: the first job of the chunk it holds, plus one.
     pub holds: [AtomicU64; MAX_WORKERS],
+    pub deaths: AtomicU32,
 }
 
 #[repr(C)]
@@ -66,6 +69,8 @@ pub const FELL: u32 = 1 << 17;
 pub const TOO_BIG: u32 = 1 << 18;
 /// The worker died on this job.
 pub const DEAD: u32 = 1 << 19;
+/// The engine ended the run inside this job; the state cannot be continued.
+pub const ENDED: u32 = 1 << 20;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -79,9 +84,13 @@ pub struct Res {
     /// finished. The millisecond is the plain server's to say.
     pub finish: u32,
     pub ticks: u32,
-    /// bits 0-3 wheels down, 4 ground contact, 8-9 reactor level, 10-11
+    /// bits 0-3 wheels touching now, 4 ground contact, 5 reactor ground mode, 6
+    /// reactor inputs X, 8-9 reactor level, 10-11
     /// reactor type, 16.. status.
     pub flags: u32,
+    /// `ReactorAirControl`, and `GroundDist` (metres, capped by the engine).
+    pub air: [f32; 3],
+    pub gdist: f32,
 }
 
 /// One tick of input: steer i8, gas bit 8, brake bit 9.

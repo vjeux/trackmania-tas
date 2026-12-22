@@ -11,7 +11,7 @@ pub use crate::inproc_wire::*;
 use std::os::fd::AsRawFd;
 use std::os::raw::{c_int, c_void};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering::{AcqRel, Acquire, Release, SeqCst};
+use std::sync::atomic::Ordering::{Acquire, SeqCst};
 
 extern "C" {
     fn mmap(a: *mut c_void, n: usize, p: c_int, f: c_int, fd: c_int, o: i64) -> *mut c_void;
@@ -25,12 +25,12 @@ pub struct Pool {
     hdr: *mut Header,
     size: usize,
     path: PathBuf,
-    pids: Vec<i32>,
+    mother: i32,
+    workers: usize,
     /// The first record a state of the base may write.
     pub from: usize,
     pub slots: usize,
     gen: u32,
-    pub deaths: usize,
 }
 unsafe impl Send for Pool {}
 
@@ -60,19 +60,17 @@ impl Pool {
             let h = &mut *hdr;
             h.body = c.phy + b::QUAT_IN_PHY;
             h.vis = c.phy + b::VIS_POST_IN_PHY;
+            h.wheels = c.phy + b::WHEELS_IN_PHY;
             h.cps = c.participant + car::CP_COUNT_IN_PARTICIPANT;
             h.input = srv.base;
             (h.jobs, h.results, h.acts, h.trace, h.slots) = (jobs as u64, results as u64, acts as u64, trace as u64, first as u64);
-            h.chunk = 4;
+            h.chunk = 12;
             h.floor = f32::NEG_INFINITY;
             h.magic = MAGIC;
         }
         let workers = workers.min(MAX_WORKERS);
-        let mut s = Pool { srv, hdr, size, path: path.to_path_buf(), pids: Vec::new(), from, slots, gen: 0, deaths: 0 };
-        for i in 0..workers {
-            let pid = s.spawn(i)?;
-            s.pids.push(pid);
-        }
+        let mut s = Pool { srv, hdr, size, path: path.to_path_buf(), mother: 0, workers, from, slots, gen: 0 };
+        s.mother = s.spawn(workers)?;
         s.await_ready(workers as u32)?;
         Ok(s)
     }
@@ -154,51 +152,27 @@ impl Pool {
             }
             let ts = [0i64, 100_000_000];
             unsafe { syscall(202, &self.h().finished as *const _, 0, f, ts.as_ptr(), 0usize, 0u32) };
-            if self.h().finished.load(Acquire) != gen {
-                self.bury();
+            if !Path::new(&format!("/proc/{}", self.mother)).exists() {
+                panic!("the savestate workers are gone; see {}", self.path.display());
             }
         }
         unsafe { std::slice::from_raw_parts(self.at::<Res>(self.h().results), jobs.len()).to_vec() }
     }
 
-    /// A worker that died takes its chunk with it: mark those jobs, count them
-    /// done, and put another worker in its place.
-    fn bury(&mut self) {
-        for i in 0..self.pids.len() {
-            if Path::new(&format!("/proc/{}", self.pids[i])).exists() {
-                continue;
-            }
-            self.deaths += 1;
-            let h = self.h();
-            let a = h.holds[i].swap(0, AcqRel);
-            if a > 0 {
-                let n = h.njobs.load(Acquire);
-                let (a, b) = (a - 1, (a - 1 + h.chunk).min(n));
-                for j in a..b {
-                    let r = unsafe { &mut *self.at::<Res>(h.results).add(j as usize) };
-                    if r.flags == 0 {
-                        r.flags = DEAD;
-                    }
-                }
-                if h.done.fetch_add(b - a, AcqRel) + (b - a) == n {
-                    h.finished.store(self.gen, Release);
-                }
-            }
-            let want = h.ready.load(SeqCst) + 1;
-            match self.spawn(i).and_then(|p| self.await_ready(want).map(|_| p)) {
-                Ok(p) => self.pids[i] = p,
-                Err(e) => eprintln!("worker {i} did not come back: {e}"),
-            }
-        }
+    /// Workers that died so far; the mother replaces them (`forkshim::inproc`).
+    pub fn deaths(&self) -> usize {
+        self.h().deaths.load(SeqCst) as usize
+    }
+
+    pub fn workers(&self) -> usize {
+        self.workers
     }
 }
 
 impl Drop for Pool {
     fn drop(&mut self) {
         self.h().quit.store(1, SeqCst);
-        for p in &self.pids {
-            unsafe { kill(*p, 9) };
-        }
+        unsafe { kill(self.mother, 9) };
         unsafe { munmap(self.hdr as *mut c_void, self.size) };
         let _ = std::fs::remove_file(&self.path);
     }

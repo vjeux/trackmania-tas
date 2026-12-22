@@ -49,7 +49,7 @@ pub fn run(a: &Args) {
     let whole = p.run(&jobs);
     println!("from the start in one go: {:.0} drives/s of {} ticks", n as f64 / t0.elapsed().as_secs_f64(), steps * k);
     let ok = (0..n).filter(|&d| same(&last[d], &whole[d])).count();
-    println!("chain vs one go: {ok} of {n} bit-identical ({bad} not OK, {} worker deaths)", p.deaths);
+    println!("chain vs one go: {ok} of {n} bit-identical ({bad} not OK, {} worker deaths)", p.deaths());
     // 3. The fork engine, a different mechanism.
     let mut door = e.door(0).unwrap_or_else(die);
     let m = a.num("--fork-checks", 150usize).min(n);

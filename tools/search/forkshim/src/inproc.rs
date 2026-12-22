@@ -29,7 +29,34 @@ extern "C" {
     fn malloc(n: usize) -> *mut c_void;
     fn free(p: *mut c_void);
     fn memcmp(a: *const c_void, b: *const c_void, n: usize) -> c_int;
-    fn getppid() -> c_int;
+    fn dl_iterate_phdr(f: unsafe extern "C" fn(*const DlInfo, usize, *mut c_void) -> c_int, data: *mut c_void) -> c_int;
+}
+
+#[repr(C)]
+struct DlInfo {
+    addr: usize,
+    name: *const c_char,
+    phdr: *const [u64; 7],
+    phnum: u16,
+}
+
+/// The writable segment `W` lives in: the shim's own data, bss included. The
+/// kernel merges the bss with whatever anonymous memory sits next to it, so
+/// leaving out "the region W is in" could leave out memory of the engine.
+unsafe extern "C" fn my_data(i: *const DlInfo, _n: usize, out: *mut c_void) -> c_int {
+    let me = &W as *const AtomicUsize as usize;
+    for k in 0..(*i).phnum as usize {
+        let p = &*(*i).phdr.add(k); // type|flags, off, vaddr, paddr, filesz, memsz, align
+        if p[0] as u32 == 1 && (p[0] >> 32) & 2 != 0 {
+            let a = (*i).addr + p[2] as usize;
+            let b = a + p[5] as usize;
+            if me >= a && me < b {
+                *(out as *mut (usize, usize)) = (a & !(PAGE - 1), (b + PAGE - 1) & !(PAGE - 1));
+                return 1;
+            }
+        }
+    }
+    0
 }
 
 /// The KERNEL writes to one page behind our back: the restartable-sequences
@@ -66,6 +93,7 @@ struct Worker {
     left: u32,
     ran: u32,
     fell: bool,
+    over: bool,
     trace: *mut Res,
     hdr: *mut Header,
     stack_top: usize,
@@ -224,9 +252,11 @@ unsafe fn read_state(w: &Worker) -> Res {
     r.finish = if h.total != 0 && r.cps >= h.total { w.ran } else { u32::MAX };
     r.ticks = w.ran;
     let v = |o: usize| *((h.vis as usize + o) as *const u32);
-    let mut f = ((v(0x88) >> 20) & 1) << 4 | (v(0x174) & 3) << 8 | (v(0x178) & 3) << 10;
+    r.air = [f32::from_bits(v(0x180)), f32::from_bits(v(0x184)), f32::from_bits(v(0x188))];
+    r.gdist = f32::from_bits(v(0x21c));
+    let mut f = ((v(0x88) >> 20) & 1) << 4 | ((v(0x88) >> 19) & 1) << 5 | ((v(0x88) >> 18) & 1) << 6 | (v(0x174) & 3) << 8 | (v(0x178) & 3) << 10;
     for k in 0..4 {
-        f |= ((v(0xa8 + 44 * k + 0x28) & 2 == 0) as u32) << k;
+        f |= ((*((h.wheels as usize + 0xb8 * k + 0x30) as *const u32) != 0) as u32) << k;
     }
     r.flags = f | OK;
     r
@@ -248,6 +278,61 @@ pub unsafe fn on_tick() {
     }
 }
 
+/// The END of a tick, for one question: did it credit the last gate? After the
+/// finish the engine can leave the race without entering another tick, and what
+/// it does then (unmapping, printing) is kernel state a memcpy cannot put back.
+/// Here the tick is done and nothing else has happened yet.
+unsafe extern "C" fn on_tail() {
+    let w = w();
+    let h = &*w.hdr;
+    if h.total == 0 || *(h.cps as *const u32) < h.total {
+        return;
+    }
+    w.ran += 1;
+    w.over = true;
+    if !w.trace.is_null() {
+        *w.trace = read_state(w);
+        w.trace = w.trace.add(1);
+    }
+    swtch(&mut w.engine_rsp, w.ctl_rsp);
+}
+
+/// Hook the last block of the tick loop: `mov ebx,[rbp-0x30]; mov [r14+0x48],
+/// ebx; lea rdi,[rip+x]`, 14 bytes, nothing jumps into the middle of them.
+unsafe fn install_tail() {
+    let at = MODULE_BASE.load(Ordering::SeqCst) + TICK_CLOCK_WRITE_OFF;
+    let b = std::slice::from_raw_parts(at as *const u8, 14).to_vec();
+    if b[..7] != TICK_CLOCK_WRITE_SIGNATURE[..] || b[7..10] != [0x48, 0x8d, 0x3d] {
+        log(b"FKSHIM inproc: the loop tail is not the code this was written for\n");
+        _exit(93)
+    }
+    let lea = (at + 14).wrapping_add_signed(i32::from_le_bytes(b[10..14].try_into().unwrap()) as isize);
+    let mut t: Vec<u8> = Vec::with_capacity(256);
+    t.extend_from_slice(&[0x50, 0x51, 0x52, 0x56, 0x57, 0x41, 0x50, 0x41, 0x51, 0x41, 0x52, 0x41, 0x53]);
+    t.extend_from_slice(&[0x48, 0x81, 0xec, 0x88, 0x00, 0x00, 0x00]);
+    t.extend_from_slice(&[0x48, 0xb8]);
+    t.extend_from_slice(&(on_tail as *const () as u64).to_le_bytes());
+    t.extend_from_slice(&[0xff, 0xd0]);
+    t.extend_from_slice(&[0x48, 0x81, 0xc4, 0x88, 0x00, 0x00, 0x00]);
+    t.extend_from_slice(&[0x41, 0x5b, 0x41, 0x5a, 0x41, 0x59, 0x41, 0x58, 0x5f, 0x5e, 0x5a, 0x59, 0x58]);
+    t.extend_from_slice(&b[..7]);
+    t.extend_from_slice(&[0x48, 0xbf]); // the lea, as an absolute
+    t.extend_from_slice(&(lea as u64).to_le_bytes());
+    t.extend_from_slice(&[0xff, 0x25, 0x00, 0x00, 0x00, 0x00]);
+    t.extend_from_slice(&((at + 14) as u64).to_le_bytes());
+    let page = mmap(std::ptr::null_mut(), PAGE, 7, 0x22, -1, 0);
+    let lo = at & !(PAGE - 1);
+    if page as isize == -1 || mprotect(lo as *mut c_void, PAGE, 7) != 0 {
+        log(b"FKSHIM inproc: cannot hook the loop tail\n");
+        _exit(93)
+    }
+    std::ptr::copy_nonoverlapping(t.as_ptr(), page as *mut u8, t.len());
+    let mut patch = [0xffu8, 0x25, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    patch[6..].copy_from_slice(&(page as u64).to_le_bytes());
+    std::ptr::copy_nonoverlapping(patch.as_ptr(), at as *mut u8, 14);
+    mprotect(lo as *mut c_void, PAGE, PROT_READ_EXEC);
+}
+
 unsafe fn job(w: &mut Worker, j: usize) {
     let hp = w.hdr as *mut u8;
     let h = &*w.hdr;
@@ -267,13 +352,16 @@ unsafe fn job(w: &mut Worker, j: usize) {
     w.fell = false;
     w.trace = if jb.trace == NONE { std::ptr::null_mut() } else { (hp.add(h.trace as usize) as *mut Res).add(jb.trace as usize) };
     if jb.n > 0 {
+        w.over = false;
         swtch(&mut w.ctl_rsp, w.engine_rsp);
     }
     let mut r = read_state(w);
     if w.fell {
         r.flags |= FELL;
     }
-    if jb.out != NONE && !save(w, jb.out) {
+    if jb.n > 0 && w.over {
+        r.flags |= ENDED;
+    } else if jb.out != NONE && !save(w, jb.out) {
         r.flags = (r.flags & !OK) | TOO_BIG;
     }
     *(hp.add(h.results as usize) as *mut Res).add(j) = r;
@@ -294,11 +382,59 @@ unsafe extern "C" fn controller() -> ! {
             _exit(93)
         }
     }
+    // EVERY WORKER IS A COPY OF THIS ONE PROCESS, taken at this instruction. A
+    // state is saved as its difference from the base, so the base has to be the
+    // same in all of them. Forking each worker from the root did not give that:
+    // the root allocates while it serves commands, so its heap differs from one
+    // fork to the next, and a state moved between two such workers was a mix.
+    let h = &*w.hdr;
+    let count = w.index;
+    let mut pids = [0i64; MAX_WORKERS];
+    for i in 0..count {
+        pids[i] = syscall(57 /* fork */);
+        if pids[i] == 0 {
+            w.index = i;
+            work(w);
+        }
+    }
+    loop {
+        let mut st = 0i32;
+        let p = syscall(61 /* wait4 */, -1i64, &mut st as *mut i32, 0i64, 0usize);
+        if p <= 0 || h.quit.load(Ordering::SeqCst) != 0 {
+            _exit(0)
+        }
+        let Some(i) = pids[..count].iter().position(|&x| x == p) else { continue };
+        h.deaths.fetch_add(1, Ordering::SeqCst);
+        // It takes its chunk with it: mark those jobs, count them done.
+        let a = h.holds[i].swap(0, Ordering::AcqRel);
+        if a > 0 {
+            let n = h.njobs.load(Ordering::Acquire);
+            let (a, b) = (a - 1, (a - 1 + h.chunk).min(n));
+            for j in a..b {
+                let r = &mut *((w.hdr as *mut u8).add(h.results as usize) as *mut Res).add(j as usize);
+                if r.flags == 0 {
+                    r.flags = DEAD;
+                }
+            }
+            if h.done.fetch_add(b - a, Ordering::AcqRel) + (b - a) == n {
+                h.finished.store(h.gen.load(Ordering::SeqCst), Ordering::Release);
+                syscall(202, &h.finished as *const AtomicU32, 1, 64, 0usize, 0usize, 0u32);
+            }
+        }
+        pids[i] = syscall(57);
+        if pids[i] == 0 {
+            w.index = i;
+            work(w);
+        }
+    }
+}
+
+unsafe fn work(w: &mut Worker) -> ! {
+    syscall(157 /* prctl */, 1 /* PDEATHSIG */, 9usize, 0usize, 0usize, 0usize);
     let h = &*w.hdr;
     // One BEHIND the current batch: a worker that replaces a dead one has to
     // join the batch in progress, or nobody is left to finish it.
     let mut gen = h.gen.load(Ordering::SeqCst).wrapping_sub(1);
-    let parent = getppid();
     h.ready.fetch_add(1, Ordering::SeqCst);
     loop {
         let mut spin = 0u32;
@@ -315,9 +451,6 @@ unsafe extern "C" fn controller() -> ! {
             if spin > 2000 {
                 let ts = [1i64, 0];
                 syscall(202, &h.gen as *const AtomicU32, 0 /* FUTEX_WAIT, shared */, gen, ts.as_ptr(), 0usize, 0u32);
-                if getppid() != parent {
-                    _exit(0) // the driver is gone
-                }
             } else {
                 std::hint::spin_loop();
             }
@@ -363,6 +496,7 @@ pub unsafe fn start(path: &[u8], index: usize) {
     // No heap growth, trimming or mmapped allocation inside a race: those are
     // kernel state, which a memcpy does not put back.
     drop_rseq();
+    install_tail();
     mallopt(-1, i32::MAX);
     mallopt(-3, 32 << 20);
     let ps: [*mut c_void; 16] = std::array::from_fn(|_| malloc(2 << 20));
@@ -386,7 +520,13 @@ pub unsafe fn start(path: &[u8], index: usize) {
         log(b"FKSHIM inproc: bad shared file\n");
         _exit(93)
     }
-    let mine = &W as *const AtomicUsize as usize;
+    let mut mine = (0usize, 0usize);
+    if dl_iterate_phdr(my_data, &mut mine as *mut (usize, usize) as *mut c_void) != 1 {
+        log(b"FKSHIM inproc: cannot find my own data\n");
+        _exit(93)
+    }
+    signal(SIGCHLD, 0); // the mother waits for her workers
+    syscall(157, 1, 9usize, 0usize, 0usize, 0usize);
     let mut reg = [(0usize, 0usize, 0usize); MAXR];
     let (mut n, mut pages, mut stack_top) = (0, 0, 0);
     let maps = std::fs::read_to_string("/proc/self/maps").unwrap_or_default();
@@ -399,16 +539,30 @@ pub unsafe fn start(path: &[u8], index: usize) {
         if path == "[stack]" {
             stack_top = b;
         }
-        if perms != "rw-p" || path.starts_with("[s") || path.starts_with("[v") || path.contains("forkshim") || (mine >= a && mine < b) {
+        if perms != "rw-p" || path.starts_with("[s") || path.starts_with("[v") {
             continue;
         }
-        if n == MAXR {
-            log(b"FKSHIM inproc: too many regions\n");
-            _exit(93)
+        for (a, b) in [(a, b.min(mine.0)), (a.max(mine.1), b)] {
+            if a >= b || (a == a.max(mine.1) && b <= mine.0 && mine.0 != 0 && a >= mine.1) {
+                continue;
+            }
+            if n == MAXR {
+                log(b"FKSHIM inproc: too many regions\n");
+                _exit(93)
+            }
+            if n > 0 && reg[n - 1].0 == a {
+                continue; // the whole region lies on one side of my data
+            }
+            reg[n] = (a, b, pages);
+            pages += (b - a) / PAGE;
+            n += 1;
         }
-        reg[n] = (a, b, pages);
-        pages += (b - a) / PAGE;
-        n += 1;
+    }
+    let tp: usize;
+    std::arch::asm!("mov {}, fs:0", out(reg) tp);
+    if !reg[..n].iter().any(|r| tp >= r.0 && tp < r.1) {
+        log(b"FKSHIM inproc: the thread block is not managed\n");
+        _exit(93)
     }
     drop(maps);
     drop(cpath);
